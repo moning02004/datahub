@@ -1,0 +1,7 @@
+fastapi==0.165.0
+uvicorn[standard]>=0.32
+pydantic-settings>=2.6
+sqlalchemy[asyncio]>=2.0.36
+asyncpg>=0.30
+aiomysql>=0.2
+boto3>=1.35
