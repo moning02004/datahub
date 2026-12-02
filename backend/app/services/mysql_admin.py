@@ -151,3 +151,14 @@ async def drop_login(user: str, host_pattern: str) -> None:
     mysql_ident(user)
     async with connect() as c, c.cursor() as cur:
         await cur.execute(f"DROP USER IF EXISTS '{user}'@'{mysql_host(host_pattern)}'")
+
+
+async def sweep_temp_users() -> list[str]:
+    """기동 시: 정리되지 못한 덤프 복원용 임시 유저 삭제 (SET_ANY_DEFINER 를 가진 채 남지 않도록)."""
+    async with connect() as c, c.cursor() as cur:
+        await cur.execute("SELECT user, host FROM mysql.user WHERE user LIKE 'console\\_restore\\_%'")
+        rows = await cur.fetchall()
+        for user, host in rows:
+            mysql_ident(user)
+            await cur.execute(f"DROP USER IF EXISTS '{user}'@'{mysql_host(host)}'")
+    return [u for u, _ in rows]

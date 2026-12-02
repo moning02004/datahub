@@ -33,7 +33,7 @@ def client(monkeypatch):
 
     from app.db import get_session
     app.dependency_overrides[get_session] = no_session
-    with TestClient(app) as c:
+    with TestClient(app, headers={"X-Console-Request": "1"}) as c:
         yield c
     app.dependency_overrides.clear()
     auth._secret.cache_clear()
@@ -70,3 +70,12 @@ def test_token_tamper_and_expiry(client):
     assert auth.verify_token(payload + "." + "0" * len(sig)) is None
     assert auth.verify_token(t, now=time.time() + 13 * 3600) is None  # 12시간 만료
     assert auth.verify_token(auth.make_token("someone-else")) is None
+
+
+def test_mutations_require_console_header(client):
+    from fastapi.testclient import TestClient as TC
+    with TC(app) as bare:  # 헤더 없는 클라이언트 (다른 사이트에서 온 폼 전송 흉내)
+        r = bare.post("/auth/login", json={"username": "admin", "password": "pw-123"})
+        assert r.status_code == 403 and "X-Console-Request" in r.json()["detail"]
+        assert bare.post("/apps/x/restore", content=b"SELECT 1", headers={"content-type": "text/plain"}).status_code == 403
+        assert bare.get("/health").status_code == 200  # 조회는 그대로

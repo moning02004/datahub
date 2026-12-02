@@ -69,8 +69,12 @@ async def drop_database(db: str) -> None:
 
 
 async def create_temp_login(member_of: str) -> tuple[str, str]:
-    """덤프 복원용 임시 로그인 역할. 앱 소유자 역할의 멤버라서 SET ROLE 로 소유자만 될 수 있다.
-    슈퍼유저 세션에서 덤프를 돌리면 덤프 안의 문장이 슈퍼유저 권한으로 실행되므로 쓰지 않는다."""
+    """덤프 복원용 임시 로그인 역할.
+
+    소유자 역할의 권한은 상속(INHERIT)하지만 소유자로 전환(SET ROLE)은 못 하게 한다 (PG16+ `SET FALSE`).
+    소유자로 전환할 수 있으면 덤프가 `ALTER ROLE <소유자> PASSWORD ...` / `ALTER ROLE ... SET search_path` 처럼
+    소유자 자신을 바꿀 수 있다 (실제로 재현됨). 임시 역할이 만든 객체는 끝난 뒤 소유자에게 REASSIGN 한다.
+    슈퍼유저 세션에서 덤프를 돌리지 않는 이유도 같다."""
     role, pw = f"console_restore_{secrets.token_hex(4)}", new_password()
     # 정리에 실패해도 스스로 만료되도록
     until = (datetime.now(UTC) + timedelta(hours=12)).strftime("%Y-%m-%d %H:%M:%S+00")
@@ -79,7 +83,7 @@ async def create_temp_login(member_of: str) -> tuple[str, str]:
             f"CREATE ROLE {pg_ident(role)} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
             f"PASSWORD '{pw}' VALID UNTIL '{until}'"
         )
-        await c.execute(f"GRANT {pg_ident(member_of)} TO {pg_ident(role)}")
+        await c.execute(f"GRANT {pg_ident(member_of)} TO {pg_ident(role)} WITH INHERIT TRUE, SET FALSE")
     return role, pw
 
 
@@ -207,3 +211,32 @@ async def set_password(user: str, password: str) -> None:
         await c.execute(f"ALTER ROLE {pg_ident(user)} PASSWORD '{password}'")
 
 
+
+
+async def harden() -> None:
+    """기동 시: 앱 계정이 콘솔 메타DB·postgres·관리자 기본 DB 에 접속하지 못하게 PUBLIC CONNECT 회수.
+    (DB 이름·역할 이름 목록은 PG 카탈로그 특성상 숨길 수 없다)"""
+    s = get_settings()
+    console = s.console_database_url.rsplit("/", 1)[-1].split("?")[0]
+    async with connect() as c:
+        for db in {console, "postgres", "template1", s.pg_superuser}:
+            if await c.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", db):
+                await c.execute(f'REVOKE CONNECT, TEMPORARY ON DATABASE "{db.replace(chr(34), "")}" FROM PUBLIC')
+
+
+async def sweep_temp_logins() -> list[str]:
+    """기동 시: 이전 프로세스가 정리하지 못한 덤프 복원용 임시 역할 삭제 (이 시점엔 진행 중인 복원이 없다)."""
+    async with connect() as c:
+        roles = [r["rolname"] for r in await c.fetch("SELECT rolname FROM pg_roles WHERE rolname LIKE 'console\\_restore\\_%'")]
+        dbs = [r["datname"] for r in await c.fetch("SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn")]
+    for role in roles:
+        for db in dbs:
+            try:
+                async with connect(db) as c:
+                    await c.execute(f"REASSIGN OWNED BY {pg_ident(role)} TO {pg_ident(get_settings().pg_superuser)}")
+                    await c.execute(f"DROP OWNED BY {pg_ident(role)}")
+            except Exception:
+                pass
+        async with connect() as c:
+            await c.execute(f"DROP ROLE IF EXISTS {pg_ident(role)}")
+    return roles

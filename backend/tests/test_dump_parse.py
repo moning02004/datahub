@@ -212,3 +212,30 @@ def test_mysql_definer_validation():
     assert mysql_definer("my_app", "10.0.0.%") == b"`my_app`@`10.0.0.%`"
     with pytest.raises(ValueError):
         mysql_definer("x`", "%")
+
+
+@pytest.mark.parametrize("stmt", [
+    b"CREATE DEFINER#x\n=`root`@`localhost` PROCEDURE p() SQL SECURITY DEFINER SELECT 1",   # 실제로 재현된 우회
+    b"CREATE DEFINER-- x\n=`ghost`@`10.0.0.%` PROCEDURE p() SELECT 1",                      # 다른 앱 소유자로
+    b"CREATE /*!50017 DEFINER*/ = root@localhost PROCEDURE p() SELECT 1",
+    b"CREATE DEFINER /* a */ /* b */ = root@localhost VIEW v AS SELECT 1",
+    b"/*!50003 CREATE*/ /*!50017 DEFINER /*x*/=`root`@`localhost`*/ /*!50003 TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET @x=1 */",
+])
+def test_mysql_definer_comment_bypass_rejected(stmt):
+    with pytest.raises(DumpError):
+        mysql_prepare(stmt, D)
+
+
+def test_mysql_definer_word_in_strings_and_security_clause_is_fine():
+    stmt, _ = mysql_prepare(b"CREATE DEFINER=`root`@`%` PROCEDURE p() SQL SECURITY DEFINER SELECT 'DEFINER = x', `definer` FROM t", D)
+    assert stmt.startswith(b"CREATE DEFINER=`app`@`10.0.0.%` PROCEDURE")
+    assert mysql_prepare(b"CREATE VIEW v AS SELECT 1", D) == (b"CREATE VIEW v AS SELECT 1", None)
+    with pytest.raises(DumpError):
+        mysql_prepare(b"CREATE VIEW v AS SELECT 1 /* \x00\x01CANON\x01\x00 */", D)
+
+
+@pytest.mark.parametrize("stmt", [b"ALTER ROLE app PASSWORD 'x'", b"ALTER USER app SET search_path = evil", b"CREATE ROLE x SUPERUSER",
+                                  b"DROP DATABASE other", b"ALTER DATABASE app SET search_path = evil", b"REASSIGN OWNED BY a TO b", b"ALTER SYSTEM SET x = 1"])
+def test_pg_role_and_database_statements_rejected(stmt):
+    with pytest.raises(DumpError):
+        pg_skip_reason(b"-- c\n" + stmt)

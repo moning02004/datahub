@@ -46,6 +46,7 @@ class Job:
     actor: str
     path: str
     owner_host: str = "%"  # MySQL 앱 유저의 host 패턴 (DEFINER 로 씀)
+    regrants: list[tuple[str, str]] = field(default_factory=list)  # PG: 복원 뒤 다시 줄 (계정, readonly|full)
     status: Status = "running"
     phase: str = "대기 중"
     bytes_read: int = 0
@@ -160,6 +161,15 @@ async def _run_pg(job: Job) -> None:
     if job.mode == "replace":
         job.phase = "기존 DB와 교체"
         await pg_admin.swap_database(target, db)
+    # 복원된 객체는 임시 역할이 만든 뒤 소유자에게 넘어갔으므로 소유자의 기본 권한(ALTER DEFAULT PRIVILEGES)이
+    # 적용되지 않았다 → 이 DB 에 권한이 있는 계정들의 권한을 다시 적용
+    if job.regrants:
+        job.phase = "계정 권한 다시 적용"
+        for user, role in job.regrants:
+            try:
+                await pg_admin.grant(db, owner, user, role)
+            except Exception as e:  # noqa: BLE001
+                job.notes.append(f"{user} 권한 다시 적용 실패: {e}")
 
 
 def _apply_pg(job: Job, dbname: str, user: str, password: str, owner: str) -> None:
@@ -169,8 +179,7 @@ def _apply_pg(job: Job, dbname: str, user: str, password: str, owner: str) -> No
     with open(job.path, "rb") as f, psycopg.connect(
         host=s.pg_host, port=s.pg_port, user=user, password=password, dbname=dbname, connect_timeout=3
     ) as conn:  # 블록을 정상 종료하면 commit, 예외면 rollback → 한 트랜잭션
-        cur = conn.cursor()
-        cur.execute(f"SET ROLE {naming.pg_ident(owner)}".encode())
+        cur = conn.cursor()  # 임시 역할 그대로 실행 (소유자로 SET ROLE 하지 않는다 — pg_admin.create_temp_login 참고)
         n = 0
         for ev in parse_pg(open_lines(f)):
             n += 1

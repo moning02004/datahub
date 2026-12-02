@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 
 const API = process.env.API_INTERNAL_URL ?? "http://localhost:8000";
 // api 로 넘길 요청 헤더 (로그인 쿠키, 크기, 파일 형식)
-const FORWARD = ["cookie", "content-length", "x-file-type"];
+const FORWARD = ["cookie", "content-length", "x-file-type", "x-console-request"];
 
 export async function streamToApi(req: Request, method: "POST" | "PUT", path: string, query: Record<string, string | null>): Promise<Response> {
   if (!req.body) return Response.json({ detail: "빈 파일이에요" }, { status: 400 });

@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import db as dbmod
 from app.main import app
-from app.models import App, Database
+from app.models import App, Database, DbGrant, DbUser
 from app.services import restore
 
 
@@ -26,6 +26,9 @@ def client(monkeypatch, tmp_path):
         async with Session() as s:
             blog, ghost = App(name="blog", db_engine="postgres"), App(name="ghost", db_engine="mysql")
             blog.databases += [Database(name="blog"), Database(name="blog_logs")]
+            ro = DbUser(username="blog_ro", role="user")
+            ro.grants.append(DbGrant(database=blog.databases[0], role="readonly"))
+            blog.db_users.append(ro)
             ghost.databases.append(Database(name="ghost"))
             s.add_all([blog, ghost, App(name="cdn")])
             await s.commit()
@@ -60,6 +63,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(pg, "create_temp_login", rec("pg.temp_login", ("console_restore_x", "pw")))
     monkeypatch.setattr(pg, "drop_temp_login", rec("pg.drop_login"))
     monkeypatch.setattr(pg, "swap_database", rec("pg.swap"))
+    monkeypatch.setattr(pg, "grant", rec("pg.grant"))
     monkeypatch.setattr(my, "create_temp_user", rec("my.temp_user", ("console_restore_y", "pw")))
     monkeypatch.setattr(my, "drop_temp_user", rec("my.drop_user"))
     monkeypatch.setattr(my, "recreate_database", rec("my.recreate"))
@@ -83,7 +87,7 @@ def client(monkeypatch, tmp_path):
     restore.JOBS.clear()
     restore._BUSY.clear()
 
-    with TestClient(app) as c:
+    with TestClient(app, headers={"X-Console-Request": "1"}) as c:
         c.calls = calls
         yield c
     app.dependency_overrides.clear()
@@ -117,7 +121,9 @@ def test_pg_append(client, tmp_path):
     j = wait(client, r.json()["id"])
     assert j["status"] == "ok" and j["statements"] == 2 and j["database"] == "blog"
     names = [c[0] for c in client.calls]
-    assert names == ["pg.temp_login", "pg.apply", "pg.drop_login"]
+    assert names == ["pg.temp_login", "pg.apply", "pg.drop_login", "pg.grant"]
+    # 복원된 객체에 기존 계정 권한을 다시 적용 (임시 역할이 만든 객체엔 소유자 기본 권한이 안 붙음)
+    assert client.calls[-1][1:] == ("blog", "blog", "blog_ro", "readonly")
     assert client.calls[1][1:4] == ("blog", "console_restore_x", "blog")  # 임시 역할로, 소유자 역할로 SET ROLE
     assert os.listdir(tmp_path / "uploads") == []  # 업로드 임시 파일 정리
     log = client.get("/audit").json()[0]
@@ -129,9 +135,9 @@ def test_pg_replace_swaps_only_after_success(client):
     r = upload(client, "blog", gzip.compress(b"SELECT 1;\n"), mode="replace", confirm="blog")
     j = wait(client, r.json()["id"])
     assert j["status"] == "ok"
-    assert [c[0] for c in client.calls] == ["pg.create_db", "pg.temp_login", "pg.apply", "pg.drop_login", "pg.swap"]
+    assert [c[0] for c in client.calls] == ["pg.create_db", "pg.temp_login", "pg.apply", "pg.drop_login", "pg.swap", "pg.grant"]
     assert client.calls[0][1:] == ("blog__restore", "blog")
-    assert client.calls[-1][1:] == ("blog__restore", "blog")
+    assert client.calls[-2][1:] == ("blog__restore", "blog")
 
 
 def test_pg_replace_failure_keeps_original(client):

@@ -58,3 +58,15 @@ def test_legacy_with_empty_new_tables_already_created(tmp_path):
     with eng.connect() as c:
         assert c.execute(sa.text("SELECT name FROM databases")).scalars().all() == ["shop"]
         assert c.execute(sa.text("SELECT role FROM db_grants")).scalars().all() == ["owner"]
+
+
+def test_startup_removes_leftover_upload_files(tmp_path, monkeypatch):
+    from app import main
+    from app.config import Settings
+
+    (tmp_path / "restore-abc.dump").write_bytes(b"secret dump")
+    (tmp_path / "upload-xyz").write_bytes(b"secret file")
+    (tmp_path / "keep.txt").write_bytes(b"x")
+    monkeypatch.setattr(main, "get_settings", lambda: Settings(restore_tmp_dir=str(tmp_path)))
+    assert main.sweep_upload_temp_files() == 2
+    assert [p.name for p in tmp_path.iterdir()] == ["keep.txt"]

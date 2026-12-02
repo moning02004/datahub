@@ -19,7 +19,7 @@ from sqlalchemy.orm import selectinload
 from ..config import get_settings
 from ..db import get_session
 from ..deps import current_actor
-from ..models import App
+from ..models import App, DbGrant, DbUser
 from ..schemas import RestoreJobOut, RestoreMode
 from ..services import naming, restore
 from ..services.dump_parse import DumpError, open_lines
@@ -50,7 +50,10 @@ async def upload_restore(
 ):
     s = get_settings()
     app = await session.scalar(
-        select(App).where(App.name == name).options(selectinload(App.db_users), selectinload(App.databases))
+        select(App).where(App.name == name).options(
+            selectinload(App.db_users).selectinload(DbUser.grants).selectinload(DbGrant.database),
+            selectinload(App.databases),
+        )
     )
     if not app:
         raise HTTPException(404, "app not found")
@@ -91,6 +94,8 @@ async def upload_restore(
         job = restore.Job(
             id=restore.new_job_id(), app=app.name, engine=app.db_engine, database=target,
             mode=mode, filename=_display_name(filename), size_bytes=size, actor=actor, path=path,
+            regrants=[(u.username, g.role) for u in app.db_users for g in u.grants
+                      if u.role != "owner" and g.database.name == target and app.db_engine == "postgres"],
             owner_host=next((u.host_pattern for u in app.db_users if u.role == "owner" and u.host_pattern),
                             s.app_host_pattern),
         )

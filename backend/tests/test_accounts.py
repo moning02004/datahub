@@ -65,7 +65,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(s3_admin, "issue_bucket_key",
                         lambda b, n, p: (calls.append(("issue", tuple(b), n, p)) or (f"AK{len(calls)}", "SECRET")))
     monkeypatch.setattr(s3_admin, "revoke_key", lambda ak: calls.append(("revoke", ak)))
-    with TestClient(app) as c:
+    with TestClient(app, headers={"X-Console-Request": "1"}) as c:
         c.calls = calls
         yield c
     app.dependency_overrides.clear()

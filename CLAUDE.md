@@ -104,6 +104,11 @@ docker compose up -d --build
 - api 포트는 외부에 열지 않는다. 브라우저 → web → api 경로만.
 - health·auth 외 모든 라우터는 `main.py`에서 `Depends(current_actor)`로 로그인을 요구한다. 새 라우터도 `_protected` 목록에 넣는다.
 - 서버 컴포넌트는 `@/lib/server-api`의 `api`를 쓴다 (쿠키 전달). 클라이언트 컴포넌트는 `@/lib/api`.
+- 상태를 바꾸는 요청은 `X-Console-Request: 1` 헤더 필수 (CSRF, `main.RequireConsoleHeader`). 프런트 `lib/api.ts`·업로드 XHR·`stream-proxy`가 붙인다. 새 호출 경로도 붙일 것.
+- 덤프 복원은 **소유자로 SET ROLE 할 수 없는** 임시 역할로 실행 (`GRANT owner TO temp WITH INHERIT TRUE, SET FALSE`). 소유자로 전환하면 덤프가 소유자 비밀번호·`search_path`를 바꿀 수 있다 (재현됨). 복원 뒤 객체는 소유자에게 REASSIGN, 계정 권한 재적용.
+- MySQL 덤프의 DEFINER 는 문자열·주석을 걷어낸 코드에서 하나라도 남으면 거부 (`#`/`--` 주석 끼워 넣기 우회가 재현됨). 임시 유저가 `SET_ANY_DEFINER`를 가지므로 이 검사가 앱 간 권한 상승을 막는 핵심이다.
+- api 기동 시 보안 정리: 콘솔·postgres·template1·관리자 DB 의 PUBLIC CONNECT 회수, 남은 복원용 임시 계정·업로드 임시 파일 삭제 (`main.startup_hardening`).
+- 컨테이너는 root 로 실행하지 않는다 (api uid 10010, web `node`).
 - 앱 액세스 키 정책은 객체 단위 동작만 (`s3_admin._ACTIONS`). `s3:*`는 버킷 정책 변경·버킷 삭제까지 허용하므로 쓰지 않는다.
 
 **프로비저닝**
@@ -162,7 +167,7 @@ docker compose up -d --build
   - 작업 상태는 api 메모리에만 (재시작 시 사라짐, 결과는 감사 로그 `db.restore`)
 - 목록 페이지: 데이터베이스(콘솔 밖 DB 포함), 버킷(콘솔 밖 버킷 포함), 액세스 키, 감사 로그(종류 필터·실패만·검색·페이지)
 - 라이트/다크 테마(쿠키 + OS 설정)
-- 테스트 67개 (마이그레이션·다중 DB 포함): 이름 규칙, 등록/롤백, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
+- 테스트 82개 (마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙, 등록/롤백, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
 
 미구현 (화면에 없음)
 
@@ -172,7 +177,9 @@ docker compose up -d --build
 
 1. ~~RustFS 액세스 키~~ · ~~DB 계정 관리~~ · ~~나머지 페이지~~ · ~~로그인~~ — 구현됨.
 2. ~~Alembic 도입~~ · ~~앱당 DB 여러 개 + 계정별 DB 권한~~ — 구현됨. 남은 것: DB 삭제(앱 삭제·백업과 함께).
-3. **인증 보강** — 비밀번호 해시(argon2)로 `ADMIN_PASSWORD_HASH`, 필요하면 SSO(OIDC) 연동. 로그인 실패 제한을 IP별로 (web 이 `X-Forwarded-For` 전달 + 신뢰 프록시 설정).
+3. **인증 보강** — 비밀번호 해시(argon2)로 `ADMIN_PASSWORD_HASH`, 필요하면 SSO(OIDC) 연동. 로그인 실패 제한을 IP별로 (web 이 `X-Forwarded-For` 전달 + 신뢰 프록시 설정) — 지금은 전역이라 누구나 관리자를 5분 잠글 수 있다. 세션 강제 만료(서버 쪽 세션 버전).
+3-1. **전송 구간 암호화** — 앱 VM ↔ Postgres(`ssl=on` + pg_hba `hostssl`), MySQL(`require_secure_transport=ON`), RustFS(TLS 리버스 프록시 또는 RustFS TLS — 미확인) 후 `S3_PUBLIC_ENDPOINT`를 https 로. 서명 URL 은 그 자체가 비밀이라 http 로 오가면 노출된다.
+3-2. **저장 데이터 암호화** — data VM 의 `/srv` 디스크를 LUKS 로 (Postgres 커뮤니티판은 TDE 없음). 백업(7번)은 age 등으로 암호화해 다른 호스트에도 보관. RustFS SSE/KMS 는 미확인.
 4. **액세스 키 범위 표시** — 지금은 발급 당시 버킷 목록을 콘솔 DB에 저장하지 않는다 (RustFS `info-service-account`의 정책으로 조회 가능). 키 목록에 버킷 범위 표시.
 5. **앱 삭제** — 앱 이름 재입력 확인 → 삭제 전 덤프 백업 → DB/유저/버킷(비우고 삭제)/키 정리 → 메타데이터 삭제. 부분 실패 시 남은 리소스를 결과에 명시.
 6. **사용량 캐시 + 추세**
@@ -197,4 +204,6 @@ docker compose up -d --build
 - aiomysql/pymysql이 `caching_sha2_password`로 접속하려면 `cryptography` 패키지 필요 (requirements에 있음).
 - Next.js `rewrites()` 대상 주소는 **빌드 시점**에 고정된다 → web 이미지는 build arg `API_INTERNAL_URL`로 빌드.
 - 덤프 업로드 앞단 리버스 프록시의 본문 크기 제한(nginx `client_max_body_size` 등)을 늘려야 큰 덤프가 올라간다. api 쪽 상한은 `RESTORE_MAX_BYTES`(기본 10GB), 임시 파일 위치는 `RESTORE_TMP_DIR`.
+- Postgres 카탈로그(`pg_database`, `pg_roles`)는 모든 계정이 볼 수 있다 → 다른 앱의 DB·계정 **이름**은 숨길 수 없다 (내용은 못 봄).
+- 운영 체크리스트: `.env` 는 `chmod 600` (관리자 자격이 평문), `COOKIE_SECURE=true`(HTTPS 뒤), `SESSION_SECRET` 설정, DB·S3 포트는 앱 VM 대역만 방화벽 허용, `RESTORE_TMP_DIR`는 암호화된 디스크의 전용 볼륨.
 - 개요 API는 호출할 때마다 모든 버킷을 나열한다 → 버킷이 커지면 6번(캐시) 전에 느려질 수 있음.

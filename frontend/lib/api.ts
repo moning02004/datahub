@@ -22,7 +22,8 @@ async function req<T>(path: string, init?: RequestInit & { noRedirect?: boolean 
   const res = await fetch(`${base()}${path}`, {
     cache: "no-store",
     ...init,
-    headers: { "content-type": "application/json", ...extra, ...(init?.headers ?? {}) },
+    // X-Console-Request: api 의 CSRF 방지 헤더 (backend/app/main.py RequireConsoleHeader)
+    headers: { "content-type": "application/json", "x-console-request": "1", ...extra, ...(init?.headers ?? {}) },
   });
   if (res.status === 401 && !init?.noRedirect) {
     if (isServer) redirect("/login");
@@ -106,6 +107,7 @@ export function uploadRestore(
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `/api/restore-upload?${q}`);
     xhr.setRequestHeader("content-type", "application/octet-stream");
+    xhr.setRequestHeader("x-console-request", "1");
     xhr.upload.onprogress = (e) => onProgress(e.loaded, e.lengthComputable ? e.total : file.size);
     xhr.onload = () => {
       let body: unknown = null;
@@ -131,6 +133,7 @@ export function uploadObject(
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", `/api/object-upload?${q}`);
     xhr.setRequestHeader("content-type", "application/octet-stream");
+    xhr.setRequestHeader("x-console-request", "1");
     if (file.type) xhr.setRequestHeader("x-file-type", file.type);
     xhr.upload.onprogress = (e) => onProgress(e.loaded, e.lengthComputable ? e.total : file.size);
     xhr.onload = () => {

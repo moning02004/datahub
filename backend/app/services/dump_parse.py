@@ -254,8 +254,18 @@ _PG_SKIP = [
 ]
 
 
+# 단일 DB 덤프(pg_dump)에는 나오지 않는 역할·DB·서버 수준 문장. 임시 역할 권한으로도 막히지만 분명하게 거부한다.
+_PG_REJECT = re.compile(
+    rb"(ALTER|CREATE|DROP)\s+(ROLE|USER|GROUP|DATABASE|TABLESPACE)\b|ALTER\s+SYSTEM\b|REASSIGN\s+OWNED\b|DROP\s+OWNED\b",
+    re.I,
+)
+
+
 def pg_skip_reason(stmt: bytes) -> str | None:
     head = strip_leading_comments(stmt)
+    if _PG_REJECT.match(head):
+        raise DumpError("역할·데이터베이스 수준 문장은 실행하지 않아요 (pg_dumpall 이 아니라 pg_dump 로 만든 덤프만): "
+                        + head[:120].decode("utf-8", "replace"))
     for rx, reason in _PG_SKIP:
         if rx.match(head):
             return reason
@@ -289,7 +299,26 @@ _MY_SKIP = [
 _MY_REJECT = re.compile(rb"(/\*!\d*\s*)?(USE\s|CREATE\s+(DATABASE|SCHEMA)\b)", re.I)
 _MY_DEFINER = re.compile(rb"DEFINER\s*=\s*(`[^`]*`|'[^']*'|[\w.]+)\s*@\s*(`[^`]*`|'[^']*'|[\w.%-]+)", re.I)
 # 위 패턴으로 못 바꾼 DEFINER 지정 (주석을 끼우는 등). 남아 있으면 거부한다.
-_MY_DEFINER_ANY = re.compile(rb"DEFINER(\s|/\*.*?\*/)*=", re.I | re.S)
+# 문자열·식별자·주석을 걷어낸 "실제 코드"에서 DEFINER 를 찾는다.
+# 정규식 하나로 DEFINER 절을 찾으면 `DEFINER#주석\n= root@localhost` 처럼 주석을 끼워 피할 수 있다 (실제로 재현됨).
+_MY_CODE_TOKENS = re.compile(
+    rb"'(?:\\.|''|[^'\\])*'"          # '문자열'
+    rb'|"(?:\\.|""|[^"\\])*"'         # "문자열"
+    rb"|`(?:``|[^`])*`"                  # `식별자`
+    rb"|--(?:\s[^\n]*|$)|#[^\n]*"        # 줄 주석
+    rb"|/\*(?![!+]).*?\*/"               # 일반 블록 주석 (실행되는 /*! */ 는 아님)
+    rb"|/\*[!+]\d*|\*/",                 # 버전 주석의 시작/끝 표시만 지우고 내용은 코드로
+    re.S,
+)
+_MY_DEFINER_WORD = re.compile(rb"(?<![\w$])DEFINER(?![\w$])", re.I)
+_MY_SECURITY_DEFINER = re.compile(rb"SECURITY\s+DEFINER(?![\w$])", re.I)
+_CANON = b"\x00\x01CANON\x01\x00"  # "definer" 단어가 들어가면 안 됨
+
+
+def _mysql_code(stmt: bytes) -> bytes:
+    return _MY_CODE_TOKENS.sub(b" ", stmt)
+
+
 _MY_DATA = re.compile(rb"(INSERT|REPLACE)\s", re.I)
 
 
@@ -317,10 +346,13 @@ def mysql_prepare(stmt: bytes, definer: bytes) -> tuple[bytes | None, str | None
         )
     if _MY_DATA.match(head):
         return stmt, None  # 데이터 문장은 건드리지 않는다
-    marker = b"\x00DEFINER\x00"
-    fixed, n = _MY_DEFINER.subn(marker, stmt)
-    if _MY_DEFINER_ANY.search(fixed):
+    if _CANON in stmt:
+        raise DumpError("덤프에 허용되지 않는 바이트가 있어요")
+    fixed, n = _MY_DEFINER.subn(_CANON, stmt)
+    # 바꿔 쓰지 못한 DEFINER 가 실제 코드에 하나라도 남아 있으면 거부 (SQL SECURITY DEFINER 는 정상)
+    leftover = _MY_SECURITY_DEFINER.sub(b" ", _mysql_code(fixed))
+    if _MY_DEFINER_WORD.search(leftover):
         raise DumpError("해석할 수 없는 DEFINER 지정이 있어요: " + stmt[:200].decode("utf-8", "replace"))
     if n:
-        return fixed.replace(marker, b"DEFINER=" + definer), "DEFINER → 앱 유저"
+        return fixed.replace(_CANON, b"DEFINER=" + definer), "DEFINER → 앱 유저"
     return stmt, None
