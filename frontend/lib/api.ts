@@ -1,31 +1,147 @@
-import type { AppCreate, AppCreated, AppDetail, AppOut, AuditEntry, Overview } from "./types";
+import { redirect } from "next/navigation";
+import type {
+  AppCreate, AppCreated, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
+  DbUserSecret, KeyCreate, KeyCreated, KeyItem, Me, ObjectEntry, Overview, PresignRequest, Presigned, RestoreJob,
+  RestoreMode,
+} from "./types";
 
 // 서버 컴포넌트는 내부망 주소로 FastAPI 를 직접 호출, 브라우저는 /api (next.config rewrites) 로 호출
-const base = () =>
-  typeof window === "undefined" ? (process.env.API_INTERNAL_URL ?? "http://localhost:8000") : "/api";
+const isServer = typeof window === "undefined";
+const base = () => (isServer ? (process.env.API_INTERNAL_URL ?? "http://localhost:8000") : "/api");
+
+// 서버에서 부를 때 로그인 쿠키를 붙이는 함수. lib/server-api.ts 가 등록한다 (next/headers 는 서버 전용이라 분리)
+let serverHeaders: (() => Promise<Record<string, string>>) | null = null;
+export function setServerHeaders(fn: () => Promise<Record<string, string>>) { serverHeaders = fn; }
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
+async function req<T>(path: string, init?: RequestInit & { noRedirect?: boolean }): Promise<T> {
+  const extra = isServer && serverHeaders ? await serverHeaders() : {};
   const res = await fetch(`${base()}${path}`, {
     cache: "no-store",
     ...init,
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+    headers: { "content-type": "application/json", ...extra, ...(init?.headers ?? {}) },
   });
+  if (res.status === 401 && !init?.noRedirect) {
+    if (isServer) redirect("/login");
+    window.location.href = "/login";
+  }
   if (!res.ok) {
     let msg = res.statusText;
     try { msg = (await res.json()).detail ?? msg; } catch {}
     throw new ApiError(res.status, typeof msg === "string" ? msg : JSON.stringify(msg));
   }
+  if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }
 
+const enc = encodeURIComponent;
+const post = (body?: unknown): RequestInit => ({ method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+
 export const api = {
+  login: (username: string, password: string) => req<Me>("/auth/login", { ...post({ username, password }), noRedirect: true }),
+  logout: () => req<void>("/auth/logout", post()),
+  me: () => req<Me>("/auth/me"),
+  /** 로그인 화면용: 로그인 안 했으면 null (리다이렉트하지 않음) */
+  meOrNull: () => req<Me>("/auth/me", { noRedirect: true }).catch((e) => { if (e instanceof ApiError && e.status === 401) return null; throw e; }),
+
   overview: () => req<Overview>("/overview"),
   apps: () => req<AppOut[]>("/apps"),
-  app: (name: string) => req<AppDetail>(`/apps/${encodeURIComponent(name)}`),
-  createApp: (body: AppCreate) => req<AppCreated>("/apps", { method: "POST", body: JSON.stringify(body) }),
-  audit: (limit = 10) => req<AuditEntry[]>(`/audit?limit=${limit}`),
+  app: (name: string) => req<AppDetail>(`/apps/${enc(name)}`),
+  createApp: (body: AppCreate) => req<AppCreated>("/apps", post(body)),
+
+  databases: () => req<DatabaseItem[]>("/databases"),
+  buckets: () => req<BucketListItem[]>("/buckets"),
+  keys: () => req<KeyItem[]>("/keys"),
+  audit: (q: { limit?: number; offset?: number; action?: string; q?: string; failed?: boolean } = {}) => {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== "" && v !== false) p.set(k, String(v));
+    return req<AuditEntry[]>(`/audit?${p}`);
+  },
+
+  addDatabase: (app: string, suffix: string) => req<AppDatabase>(`/apps/${enc(app)}/databases`, post({ suffix })),
+  addDbUser: (app: string, suffix: string, grants: GrantIn[]) => req<DbUserSecret>(`/apps/${enc(app)}/db-users`, post({ suffix, grants })),
+  setGrants: (app: string, user: string, grants: GrantIn[]) =>
+    req<void>(`/apps/${enc(app)}/db-users/${enc(user)}/grants`, { method: "PUT", body: JSON.stringify({ grants }) }),
+  resetDbPassword: (app: string, user: string) => req<DbUserSecret>(`/apps/${enc(app)}/db-users/${enc(user)}/reset-password`, post()),
+  deleteDbUser: (app: string, user: string) => req<void>(`/apps/${enc(app)}/db-users/${enc(user)}`, { method: "DELETE" }),
+
+  issueKey: (app: string, body: KeyCreate) => req<KeyCreated>(`/apps/${enc(app)}/keys`, post(body)),
+  revokeKey: (app: string, ak: string) => req<void>(`/apps/${enc(app)}/keys/${enc(ak)}`, { method: "DELETE" }),
+
+  addBucket: (app: string, spec: BucketSpec) => req<Bucket>(`/apps/${enc(app)}/buckets`, post(spec)),
+  bucketObjects: (app: string, bucket: string, prefix = "") =>
+    req<ObjectEntry[]>(`/apps/${enc(app)}/buckets/${enc(bucket)}/objects?prefix=${enc(prefix)}`),
+  browse: (app: string, bucket: string, prefix = "", token?: string) => {
+    const p = new URLSearchParams({ prefix });
+    if (token) p.set("token", token);
+    return req<Browse>(`/apps/${enc(app)}/buckets/${enc(bucket)}/browse?${p}`);
+  },
+  downloadUrl: (app: string, bucket: string, key: string, inline = false) =>
+    req<Presigned>(`/apps/${enc(app)}/buckets/${enc(bucket)}/download-url?key=${enc(key)}&inline=${inline}`),
+  deleteObject: (app: string, bucket: string, key: string) =>
+    req<void>(`/apps/${enc(app)}/buckets/${enc(bucket)}/objects?key=${enc(key)}`, { method: "DELETE" }),
+  presign: (app: string, bucket: string, body: PresignRequest) => req<Presigned>(`/apps/${enc(app)}/buckets/${enc(bucket)}/presign`, post(body)),
+
+  restoreJob: (id: string) => req<RestoreJob>(`/restores/${enc(id)}`),
+  appRestores: (name: string) => req<RestoreJob[]>(`/apps/${enc(name)}/restores`),
 };
+
+/**
+ * 덤프 업로드 (브라우저 전용). 진행률을 받으려고 fetch 대신 XHR 을 쓴다.
+ * /api/restore-upload 라우트 핸들러가 본문을 스트리밍으로 api 에 넘긴다
+ * (rewrite 프록시는 본문을 메모리에 다 쌓고 10MB 에서 자르기 때문에 쓰지 않음).
+ */
+export function uploadRestore(
+  app: string,
+  file: File,
+  opts: { mode: RestoreMode; confirm?: string; database: string },
+  onProgress: (loaded: number, total: number) => void,
+): Promise<RestoreJob> {
+  const q = new URLSearchParams({ app, mode: opts.mode, filename: file.name, database: opts.database });
+  if (opts.confirm) q.set("confirm", opts.confirm);
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/restore-upload?${q}`);
+    xhr.setRequestHeader("content-type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => onProgress(e.loaded, e.lengthComputable ? e.total : file.size);
+    xhr.onload = () => {
+      let body: unknown = null;
+      try { body = JSON.parse(xhr.responseText); } catch {}
+      if (xhr.status === 202) return resolve(body as RestoreJob);
+      if (xhr.status === 401) window.location.href = "/login";
+      const detail = (body as { detail?: unknown } | null)?.detail;
+      reject(new ApiError(xhr.status, typeof detail === "string" ? detail : xhr.statusText || "업로드 실패"));
+    };
+    xhr.onerror = () => reject(new ApiError(0, "업로드 중 연결이 끊겼어요"));
+    xhr.send(file);
+  });
+}
+
+/** 버킷 파일 업로드 (브라우저 전용, 진행률). 같은 이름이 있으면 ApiError(409). */
+export function uploadObject(
+  app: string, bucket: string, key: string, file: File, overwrite: boolean,
+  onProgress: (loaded: number, total: number) => void,
+): Promise<ObjectEntry> {
+  const q = new URLSearchParams({ app, bucket, key });
+  if (overwrite) q.set("overwrite", "true");
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", `/api/object-upload?${q}`);
+    xhr.setRequestHeader("content-type", "application/octet-stream");
+    if (file.type) xhr.setRequestHeader("x-file-type", file.type);
+    xhr.upload.onprogress = (e) => onProgress(e.loaded, e.lengthComputable ? e.total : file.size);
+    xhr.onload = () => {
+      let body: unknown = null;
+      try { body = JSON.parse(xhr.responseText); } catch {}
+      if (xhr.status === 201) return resolve(body as ObjectEntry);
+      if (xhr.status === 401) window.location.href = "/login";
+      const detail = (body as { detail?: unknown } | null)?.detail;
+      reject(new ApiError(xhr.status, typeof detail === "string" ? detail : xhr.statusText || "업로드 실패"));
+    };
+    xhr.onerror = () => reject(new ApiError(0, "업로드 중 연결이 끊겼어요"));
+    xhr.send(file);
+  });
+}

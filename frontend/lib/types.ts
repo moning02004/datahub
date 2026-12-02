@@ -16,27 +16,47 @@ export interface Overview {
 
 export interface AppUsage { db_bytes: number | null; bucket_bytes: number | null; bucket_objects: number | null; volume_bytes: number | null }
 
+export type BucketAccess = "private" | "public";
+
+export interface Bucket {
+  name: string;
+  access: BucketAccess;
+  versioning: boolean;
+  created_at: string;
+  /** 공개 버킷이면 객체 URL 앞부분: `${public_url}/${key}` */
+  public_url: string | null;
+  bytes: number | null;
+  objects: number | null;
+}
+
+export interface BucketSpec { suffix: string; access: BucketAccess; versioning: boolean }
+export interface ObjectEntry { key: string; size: number; last_modified: string }
+export interface PresignRequest { key: string; expires_seconds: number; download: boolean }
+export interface Presigned { url: string; expires_at: string }
+
 export interface AppOut {
   name: string;
   db_engine: Engine | null;
-  bucket: string | null;
+  buckets: Bucket[];
   volume_path: string | null;
   volume_quota_gb: number | null;
   created_at: string;
   usage: AppUsage;
 }
 
-export interface DbUser { username: string; host_pattern: string | null; role: string; created_at: string }
+export type GrantRole = "readonly" | "full";
+export interface DbGrant { database: string; role: "owner" | GrantRole }
+/** role: owner(앱 소유자, 모든 앱 DB 소유) | user. DB별 권한은 grants */
+export interface DbUser { username: string; host_pattern: string | null; role: "owner" | "user"; created_at: string; grants: DbGrant[] }
+export interface AppDatabase { name: string; created_at: string; bytes: number | null; primary: boolean }
 export interface AccessKey { access_key_id: string; name: string; permission: string; expires_at: string | null; created_at: string }
-export interface AppDetail extends AppOut { db_users: DbUser[]; access_keys: AccessKey[] }
+export interface AppDetail extends AppOut { db_endpoint: { host: string; port: number } | null; databases: AppDatabase[]; db_users: DbUser[]; access_keys: AccessKey[] }
 
 export interface AppCreate {
   name: string;
   db_engine: Engine | null;
-  create_bucket: boolean;
+  buckets: BucketSpec[];
   issue_bucket_key: boolean;
-  bucket_public_read: boolean;
-  bucket_versioning: boolean;
   volume_quota_gb: number | null;
   volume_client: string | null;
 }
@@ -44,3 +64,42 @@ export interface AppCreate {
 export interface AppCreated { name: string; created: string[]; credentials: { env: Record<string, string>; notes: string[] } }
 
 export interface AuditEntry { at: string; actor: string; action: string; target: string; ok: boolean; detail: Record<string, unknown> }
+
+export type RestoreMode = "append" | "replace";
+
+/** 덤프 복원 작업. 업로드 직후 202 로 받고, 이후 /restores/{id} 로 폴링 */
+export interface RestoreJob {
+  id: string;
+  app: string;
+  engine: Engine;
+  database: string;
+  mode: RestoreMode;
+  filename: string;
+  size_bytes: number;
+  status: "running" | "ok" | "failed";
+  phase: string;
+  bytes_read: number;
+  statements: number;
+  copy_rows: number;
+  skipped: Record<string, number>;
+  notes: string[];
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface Me { username: string }
+
+export interface DbUserSecret { username: string; env: Record<string, string> }
+
+export type Permission = "rw" | "ro" | "wo";
+export interface KeyCreate { label: string; permission: Permission; buckets: string[] | null }
+export interface KeyCreated { access_key_id: string; name: string; permission: Permission; buckets: string[]; env: Record<string, string> }
+export interface KeyItem extends AccessKey { app: string }
+
+export interface DatabaseItem { engine: Engine; name: string; bytes: number; app: string | null }
+export interface BucketListItem { name: string; app: string | null; access: BucketAccess | null; bytes: number | null; objects: number | null }
+
+export interface Browse { bucket: string; prefix: string; prefixes: string[]; objects: ObjectEntry[]; next_token: string | null }
+
+export interface GrantIn { database: string; role: GrantRole }

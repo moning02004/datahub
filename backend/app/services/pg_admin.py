@@ -1,18 +1,21 @@
 """관리 대상 Postgres 조작. 콘솔 메타데이터 DB와는 별개 커넥션(슈퍼유저)."""
 
+import asyncio
+import secrets
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 
 import asyncpg
 
 from ..config import get_settings
-from .naming import pg_ident
+from .naming import new_password, pg_ident
 
 
 @asynccontextmanager
-async def connect():
+async def connect(database: str = "postgres"):
     s = get_settings()
     conn = await asyncpg.connect(
-        host=s.pg_host, port=s.pg_port, user=s.pg_superuser, password=s.pg_superpass, database="postgres", timeout=3
+        host=s.pg_host, port=s.pg_port, user=s.pg_superuser, password=s.pg_superpass, database=database, timeout=3
     )
     try:
         yield conn
@@ -50,3 +53,157 @@ async def drop_app_db(db: str, user: str) -> None:
     async with connect() as c:
         await c.execute(f"DROP DATABASE IF EXISTS {pg_ident(db)} WITH (FORCE)")
         await c.execute(f"DROP ROLE IF EXISTS {pg_ident(user)}")
+
+
+async def create_database(db: str, owner: str) -> None:
+    """앱 DB와 같은 설정의 빈 DB (덤프 교체 복원용 임시 DB). 같은 이름이 남아 있으면 지우고 만든다."""
+    async with connect() as c:
+        await c.execute(f"DROP DATABASE IF EXISTS {pg_ident(db)} WITH (FORCE)")
+        await c.execute(f"CREATE DATABASE {pg_ident(db)} OWNER {pg_ident(owner)}")
+        await c.execute(f"REVOKE ALL ON DATABASE {pg_ident(db)} FROM PUBLIC")
+
+
+async def drop_database(db: str) -> None:
+    async with connect() as c:
+        await c.execute(f"DROP DATABASE IF EXISTS {pg_ident(db)} WITH (FORCE)")
+
+
+async def create_temp_login(member_of: str) -> tuple[str, str]:
+    """덤프 복원용 임시 로그인 역할. 앱 소유자 역할의 멤버라서 SET ROLE 로 소유자만 될 수 있다.
+    슈퍼유저 세션에서 덤프를 돌리면 덤프 안의 문장이 슈퍼유저 권한으로 실행되므로 쓰지 않는다."""
+    role, pw = f"console_restore_{secrets.token_hex(4)}", new_password()
+    # 정리에 실패해도 스스로 만료되도록
+    until = (datetime.now(UTC) + timedelta(hours=12)).strftime("%Y-%m-%d %H:%M:%S+00")
+    async with connect() as c:
+        await c.execute(
+            f"CREATE ROLE {pg_ident(role)} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            f"PASSWORD '{pw}' VALID UNTIL '{until}'"
+        )
+        await c.execute(f"GRANT {pg_ident(member_of)} TO {pg_ident(role)}")
+    return role, pw
+
+
+async def drop_temp_login(role: str, db: str | None, owner: str) -> None:
+    """임시 역할이 만든 객체가 있으면 소유자에게 넘기고 역할을 지운다."""
+    if db:
+        async with connect(db) as c:
+            await c.execute(f"REASSIGN OWNED BY {pg_ident(role)} TO {pg_ident(owner)}")
+            await c.execute(f"DROP OWNED BY {pg_ident(role)}")
+    async with connect() as c:
+        await c.execute(f"DROP ROLE IF EXISTS {pg_ident(role)}")
+
+
+async def swap_database(new: str, target: str) -> None:
+    """new 를 target 이름으로 바꾸고 기존 target 은 지운다. target 의 기존 접속은 끊긴다."""
+    old = f"{target}__old"
+    n, t, o = pg_ident(new), pg_ident(target), pg_ident(old)
+    async with connect() as c:
+        await c.execute(f"DROP DATABASE IF EXISTS {o} WITH (FORCE)")
+        await c.execute(f"ALTER DATABASE {t} WITH ALLOW_CONNECTIONS false")
+        try:
+            for attempt in range(20):
+                await c.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+                    target,
+                )
+                try:
+                    await c.execute(f"ALTER DATABASE {t} RENAME TO {o}")
+                    break
+                except asyncpg.ObjectInUseError:
+                    if attempt == 19:
+                        raise
+                    await asyncio.sleep(0.25)
+        except Exception:
+            await c.execute(f"ALTER DATABASE {t} WITH ALLOW_CONNECTIONS true")
+            raise
+        try:
+            await c.execute(f"ALTER DATABASE {n} RENAME TO {t}")
+        except Exception:
+            await c.execute(f"ALTER DATABASE {o} RENAME TO {t}")
+            await c.execute(f"ALTER DATABASE {t} WITH ALLOW_CONNECTIONS true")
+            raise
+        await c.execute(f"DROP DATABASE {o} WITH (FORCE)")
+
+
+async def create_owned_database(db: str, owner: str) -> None:
+    """앱 소유자 계정이 소유하는 DB 추가 (이미 있으면 실패)."""
+    async with connect() as c:
+        await c.execute(f"CREATE DATABASE {pg_ident(db)} OWNER {pg_ident(owner)}")
+        await c.execute(f"REVOKE ALL ON DATABASE {pg_ident(db)} FROM PUBLIC")
+
+
+async def create_login(user: str, password: str) -> None:
+    async with connect() as c:
+        await c.execute(f"CREATE ROLE {pg_ident(user)} LOGIN PASSWORD '{password}'")
+
+
+async def drop_login(user: str) -> None:
+    """DB별 권한을 먼저 revoke() 한 뒤에 부른다 (남은 객체·권한이 있으면 실패)."""
+    async with connect() as c:
+        await c.execute(f"DROP ROLE IF EXISTS {pg_ident(user)}")
+
+
+_KINDS = ("TABLES", "SEQUENCES", "FUNCTIONS")
+
+
+async def grant(db: str, owner: str, user: str, role: str) -> None:
+    """DB 하나에 권한 부여 (public 스키마, 앞으로 만들 객체 포함). 이미 있던 권한은 먼저 지운다.
+    readonly = SELECT, full = 읽기·쓰기·테이블 만들기."""
+    await revoke(db, owner, user)
+    d, o, u = pg_ident(db), pg_ident(owner), pg_ident(user)
+    async with connect() as c:
+        await c.execute(f"GRANT CONNECT ON DATABASE {d} TO {u}")
+    async with connect(db) as c:
+        if role == "full":
+            await c.execute(f"GRANT USAGE, CREATE ON SCHEMA public TO {u}")
+            await c.execute(f"GRANT ALL ON ALL TABLES IN SCHEMA public TO {u}")
+            await c.execute(f"GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO {u}")
+            await c.execute(f"GRANT ALL ON ALL FUNCTIONS IN SCHEMA public TO {u}")
+            for k in _KINDS:
+                await c.execute(f"ALTER DEFAULT PRIVILEGES FOR ROLE {o} IN SCHEMA public GRANT ALL ON {k} TO {u}")
+        else:
+            await c.execute(f"GRANT USAGE ON SCHEMA public TO {u}")
+            await c.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA public TO {u}")
+            await c.execute(f"GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO {u}")
+            await c.execute(f"ALTER DEFAULT PRIVILEGES FOR ROLE {o} IN SCHEMA public GRANT SELECT ON TABLES TO {u}")
+            await c.execute(f"ALTER DEFAULT PRIVILEGES FOR ROLE {o} IN SCHEMA public GRANT SELECT ON SEQUENCES TO {u}")
+
+
+async def revoke(db: str, owner: str, user: str) -> None:
+    """DB 하나에서 권한을 모두 지운다. 계정이 그 DB에 만든 객체는 소유자에게 넘긴다."""
+    d, o, u = pg_ident(db), pg_ident(owner), pg_ident(user)
+    async with connect() as c:
+        if not await c.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", user):
+            return
+        await c.execute(f"REVOKE ALL ON DATABASE {d} FROM {u}")
+        # 예전(다중 DB 전) '전체 권한' 계정은 소유자 역할 멤버였다 → 정리
+        if await c.fetchval("SELECT pg_has_role($1, $2, 'MEMBER') AND $1 <> $2", user, owner):
+            await c.execute(f"REVOKE {o} FROM {u}")
+    async with connect(db) as c:
+        # 주의: DROP OWNED 는 쓰지 않는다 — 다른 DB 의 CONNECT 권한(공유 객체)까지 지워 버린다
+        await c.execute(f"REASSIGN OWNED BY {u} TO {o}")  # 이 DB 에서 만든 객체는 소유자에게
+        for k in _KINDS:
+            await c.execute(f"REVOKE ALL ON ALL {k} IN SCHEMA public FROM {u}")
+            await c.execute(f"ALTER DEFAULT PRIVILEGES FOR ROLE {o} IN SCHEMA public REVOKE ALL ON {k} FROM {u}")
+        await c.execute(f"REVOKE ALL ON SCHEMA public FROM {u}")
+
+
+async def purge(db: str, owner: str, user: str) -> None:
+    """계정 삭제 직전: 이 DB 에서 계정의 객체는 소유자에게 넘기고 남은 권한을 모두 지운다 (DROP OWNED).
+    DROP OWNED 는 모든 DB 의 CONNECT 도 지우므로 계정을 지울 때만 쓴다."""
+    o, u = pg_ident(owner), pg_ident(user)
+    async with connect() as c:
+        if not await c.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", user):
+            return
+    async with connect(db) as c:
+        await c.execute(f"REASSIGN OWNED BY {u} TO {o}")
+        await c.execute(f"DROP OWNED BY {u}")
+        for k in _KINDS:
+            await c.execute(f"ALTER DEFAULT PRIVILEGES FOR ROLE {o} IN SCHEMA public REVOKE ALL ON {k} FROM {u}")
+
+
+async def set_password(user: str, password: str) -> None:
+    async with connect() as c:
+        await c.execute(f"ALTER ROLE {pg_ident(user)} PASSWORD '{password}'")
+
+

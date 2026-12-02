@@ -1,7 +1,12 @@
-from fastapi import Header
+from fastapi import Cookie, HTTPException
+
+from .auth import COOKIE, verify_token
 
 
-async def current_actor(x_forwarded_user: str | None = Header(default=None)) -> str:
-    """SSO(리버스 프록시 forward-auth)가 넣어주는 사용자 헤더.
-    TODO(next): 프록시에서만 오는 요청인지 검증 (공유 시크릿 헤더 또는 네트워크 제한)."""
-    return x_forwarded_user or "admin"
+async def current_actor(console_session: str | None = Cookie(default=None, alias=COOKIE)) -> str:
+    """로그인한 관리자 이름. 세션이 없거나 만료면 401.
+    (예전의 X-Forwarded-User 헤더는 더 이상 믿지 않는다 — 누구나 넣을 수 있음)"""
+    user = verify_token(console_session)
+    if not user:
+        raise HTTPException(401, "로그인이 필요해요")
+    return user

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String, func
+from sqlalchemy import JSON, DateTime, ForeignKey, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -13,27 +13,82 @@ class App(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    # 앱의 DB 엔진. 앱을 만들 때 정하고, 이후 추가하는 DB도 모두 이 엔진 (섞지 않는다)
     db_engine: Mapped[str | None] = mapped_column(String(16))  # postgres | mysql | None
-    bucket: Mapped[str | None] = mapped_column(String(63))
     volume_path: Mapped[str | None] = mapped_column(String(255))
     volume_quota_gb: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
-    db_users: Mapped[list["DbUser"]] = relationship(back_populates="app", cascade="all, delete-orphan")
+    databases: Mapped[list["Database"]] = relationship(
+        back_populates="app", cascade="all, delete-orphan", order_by="Database.id"
+    )
+    db_users: Mapped[list["DbUser"]] = relationship(
+        back_populates="app", cascade="all, delete-orphan", order_by="DbUser.id"
+    )
     access_keys: Mapped[list["AccessKey"]] = relationship(back_populates="app", cascade="all, delete-orphan")
+    buckets: Mapped[list["Bucket"]] = relationship(
+        back_populates="app", cascade="all, delete-orphan", order_by="Bucket.id"
+    )
+
+
+class Bucket(Base):
+    """앱의 버킷. 한 앱에 여러 개 (예: 비공개 <앱>-files, 공개 <앱>-public)."""
+
+    __tablename__ = "buckets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    app_id: Mapped[int] = mapped_column(ForeignKey("apps.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(63), unique=True)
+    access: Mapped[str] = mapped_column(String(16), default="private")  # private | public
+    versioning: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    app: Mapped[App] = relationship(back_populates="buckets")
+
+
+class Database(Base):
+    """앱의 데이터베이스. 첫 DB 이름은 <앱>(하이픈→_), 추가 DB는 <앱>_<용도>. 소유자는 앱 소유자 계정."""
+
+    __tablename__ = "databases"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    app_id: Mapped[int] = mapped_column(ForeignKey("apps.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(64), unique=True)  # 앱 a 의 b DB = a_b = 앱 a-b 의 기본 DB → 겹침 방지
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    app: Mapped["App"] = relationship(back_populates="databases")
+    grants: Mapped[list["DbGrant"]] = relationship(back_populates="database", cascade="all, delete-orphan")
+
+
+class DbGrant(Base):
+    """계정이 DB 하나에 가진 권한. owner | readonly | full"""
+
+    __tablename__ = "db_grants"
+    __table_args__ = (UniqueConstraint("db_user_id", "database_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    db_user_id: Mapped[int] = mapped_column(ForeignKey("db_users.id", ondelete="CASCADE"))
+    database_id: Mapped[int] = mapped_column(ForeignKey("databases.id", ondelete="CASCADE"))
+    role: Mapped[str] = mapped_column(String(16))
+
+    user: Mapped["DbUser"] = relationship(back_populates="grants")
+    database: Mapped[Database] = relationship(back_populates="grants")
 
 
 class DbUser(Base):
+    """DB 계정 (로그인). role: owner(앱 소유자, 모든 앱 DB 소유) | user. DB별 권한은 grants."""
+
     __tablename__ = "db_users"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     app_id: Mapped[int] = mapped_column(ForeignKey("apps.id", ondelete="CASCADE"))
     username: Mapped[str] = mapped_column(String(64))
     host_pattern: Mapped[str | None] = mapped_column(String(64))
-    role: Mapped[str] = mapped_column(String(16))  # owner | readonly
+    role: Mapped[str] = mapped_column(String(16))  # owner | user
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     app: Mapped[App] = relationship(back_populates="db_users")
+    grants: Mapped[list[DbGrant]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
 class AccessKey(Base):

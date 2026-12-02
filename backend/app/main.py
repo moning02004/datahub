@@ -1,11 +1,12 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from .config import get_settings
 from .db import init_db
+from .deps import current_actor
 from .services import pg_admin
-from .routers import apps, audit, health, overview
+from .routers import apps, audit, auth, buckets, catalog, db_users, health, keys, overview, restore
 
 
 @asynccontextmanager
@@ -27,7 +28,10 @@ async def ensure_console_database() -> None:
 
 
 app = FastAPI(title="homelab data console", lifespan=lifespan)
+# 로그인 없이: health, auth. 나머지는 전부 로그인 필요
 app.include_router(health.router)
-app.include_router(overview.router)
-app.include_router(apps.router)
-app.include_router(audit.router)
+app.include_router(auth.router)
+_protected = [Depends(current_actor)]
+for r in (overview.router, apps.router, buckets.router, db_users.router, keys.router, catalog.router,
+          audit.router, restore.router):
+    app.include_router(r, dependencies=_protected)

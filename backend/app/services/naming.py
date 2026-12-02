@@ -20,8 +20,43 @@ def db_name(app: str) -> str:
     return validate_name(app).replace("-", "_")
 
 
-def bucket_name(app: str) -> str:
-    return f"{validate_name(app)}-files"
+BUCKET_SUFFIX_PATTERN = r"^[a-z0-9][a-z0-9-]{0,19}[a-z0-9]$|^[a-z0-9]$"
+_SUFFIX_RE = re.compile(BUCKET_SUFFIX_PATTERN)
+
+
+USER_SUFFIX_PATTERN = r"^[a-z][a-z0-9_]{0,15}$"
+_USER_SUFFIX_RE = re.compile(USER_SUFFIX_PATTERN)
+
+
+def extra_db_name(app: str, suffix: str) -> str:
+    """앱의 추가 DB 이름: <앱>_<용도> (예: blog_analytics). 첫 DB는 db_name(app)."""
+    if not _USER_SUFFIX_RE.fullmatch(suffix):
+        raise ValueError(f"invalid database suffix: {suffix!r}")
+    return f"{db_name(app)}_{suffix}"
+
+
+def db_user_name(app: str, suffix: str) -> str:
+    """앱 DB의 추가 계정 이름: <db>_<용도> (예: blog_ro). MySQL 유저 이름은 최대 32자."""
+    if not _USER_SUFFIX_RE.fullmatch(suffix):
+        raise ValueError(f"invalid user suffix: {suffix!r}")
+    name = f"{db_name(app)}_{suffix}"
+    if len(name) > 32:
+        raise ValueError("계정 이름이 32자를 넘어요. 용도를 더 짧게 지어 주세요")
+    return name
+
+
+def bucket_name(app: str, suffix: str = "files") -> str:
+    """<앱이름>-<용도>. 기본 비공개 버킷은 -files, 공개 버킷은 보통 -public."""
+    if not _SUFFIX_RE.fullmatch(suffix) or "--" in suffix:
+        raise ValueError(f"invalid bucket suffix: {suffix!r}")
+    return f"{validate_name(app)}-{suffix}"
+
+
+def object_key(key: str) -> str:
+    """서명 URL 을 만들 객체 키. 값은 boto3 가 인코딩하지만 제어문자·과도한 길이는 막는다."""
+    if not key or len(key.encode()) > 1024 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in key):
+        raise ValueError("invalid object key")
+    return key
 
 
 def new_password(length: int = 32) -> str:

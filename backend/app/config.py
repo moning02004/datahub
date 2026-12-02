@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     # RustFS (S3 호환)
     s3_endpoint: str = "http://rustfs:9000"
     s3_region: str = "us-east-1"
+    # 앱·외부에서 보이는 S3 주소 (공개 URL, 서명 URL 에 쓰임). 비우면 http://<public_host>:9000
+    s3_public_endpoint: str | None = None
     rustfs_root_user: str = ""
     rustfs_root_password: str = ""
 
@@ -35,6 +37,22 @@ class Settings(BaseSettings):
 
     # 디스크 사용량 계산 루트 (컨테이너에 /srv 를 ro 마운트)
     data_root: str = "/srv"
+
+    # 콘솔 로그인 (관리자 1명). SESSION_SECRET 이 비면 재시작마다 세션 초기화
+    admin_username: str = "admin"
+    admin_password: str = ""
+    session_secret: str = ""
+    session_hours: int = 12
+    cookie_secure: bool = False  # HTTPS 리버스 프록시 뒤면 true
+
+    # 덤프 업로드 복원: 최대 크기, 업로드를 잠시 담아 둘 폴더 (비우면 시스템 임시 폴더)
+    restore_max_bytes: int = 10 * 1024**3
+    restore_tmp_dir: str | None = None
+
+
+    @property
+    def s3_public_url(self) -> str:
+        return (self.s3_public_endpoint or f"http://{self.public_host}:9000").rstrip("/")
 
 
 @lru_cache
