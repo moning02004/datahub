@@ -85,6 +85,7 @@ export PG_HOST=127.0.0.1 MYSQL_HOST=127.0.0.1 S3_ENDPOINT=http://127.0.0.1:9000 
 export CONSOLE_DATABASE_URL="postgresql+asyncpg://$PG_SUPERUSER:$PG_SUPERPASS@127.0.0.1:5432/console"
 uvicorn app.main:app --reload            # http://localhost:8000/docs
 pytest -q                                 # 반드시 통과 상태 유지
+# 실제 PG 통합 테스트: TEST_PG_HOST=127.0.0.1 TEST_PG_PORT=25432 TEST_PG_USER=… TEST_PG_PASSWORD=… pytest -q tests/test_pg_integration.py
 alembic revision -m "설명"                # 콘솔 DB 스키마를 바꿀 때 (api 기동 시 자동 upgrade head)
 
 # frontend
@@ -131,13 +132,14 @@ docker compose up -d --build
 - Postgres `CREATE DATABASE`는 트랜잭션 안에서 실행할 수 없다 → 문장 단위로 실행.
 - 앱 이름 → 리소스 이름: 기본 DB/소유자 계정 = 하이픈을 `_`로 (`my-app` → `my_app`), 추가 DB = `<db>_<용도>`, 추가 계정 = `<db>_<용도>`, 버킷 = `<앱이름>-<용도>` (기본 비공개 `-files`, 공개 `-public`). 앱당 버킷 여러 개 (`buckets` 테이블).
 - 외부 서비스 호출에는 타임아웃을 건다. 화면 조회(크기·사용량·상태)는 `limits.measure()`로 `EXTERNAL_TIMEOUT`(5초) 안에 끝나지 않으면 None("측정 불가", 프런트 `measured()`), 여러 조회는 `asyncio.gather`로 병렬.
-  관리 작업: PG `command_timeout`, MySQL `@_limited`(`ADMIN_COMMAND_TIMEOUT` 60초), RustFS 조회는 `s3_admin.quick_client()`. aiomysql `connect_timeout`은 TCP 연결에만 걸린다(핸드셰이크 제외) → `wait_for`로 감싼다.
+  여러 버킷 측정은 `measure(..., deadline=)`로 마감 하나를 공유한다. 메타DB 는 `CONSOLE_DB_TIMEOUT`/`CONSOLE_DB_COMMAND_TIMEOUT`, 처리 안 된 시간 초과·접속 실패는 503 (`main.meta_db_unavailable`).
+  관리 작업: PG `command_timeout`, MySQL `@_limited`(`ADMIN_COMMAND_TIMEOUT` 60초, 정리 블록 문장도 `wait_for`), RustFS 조회는 `s3_admin.quick_client()`. aiomysql `connect_timeout`은 TCP 연결에만 걸린다(핸드셰이크 제외) → `wait_for`로 감싼다.
 
 **코드**
 
 - 스키마를 바꾸면 `backend/app/schemas.py`와 `frontend/lib/types.ts`를 같이 바꾼다.
 - 콘솔 DB 모델(`models.py`)을 바꾸면 **Alembic 마이그레이션을 추가**한다 (`create_all` 쓰지 않음). `tests/test_migrations.py`가 모델과 마이그레이션 결과의 컬럼을 비교한다.
-- rollback 하면 ORM 객체가 만료된다 → 실패 처리에서 `app.name` 같은 값은 rollback 전에 꺼내 두고, 외부 리소스 정리도 rollback 전에 한다.
+- commit 이 실패하면 세션이 rollback 대기 상태가 되어 ORM 속성 접근부터 `PendingRollbackError` 다. rollback·`audit.record` 실패 뒤엔 객체가 만료된다 → except·record 뒤에서 쓸 값(`app.name`, 엔진, 응답·접속 정보)은 **try 전에** 지역 변수로 꺼내 둔다. 외부 리소스 정리도 rollback 전에. `tests/test_pg_integration.py`(실제 PG, `TEST_PG_HOST`)가 이 경로를 확인한다.
 - boto3 등 동기 호출은 `run_in_threadpool`로 감싼다.
 - 새 기능에는 테스트를 추가한다. 외부 서비스는 `tests/test_apps.py`처럼 monkeypatch로 가짜를 쓴다.
 - 프런트 색상은 `globals.css`의 CSS 변수만 쓴다. 하드코딩 색 추가 금지 (위험 버튼은 `--danger-solid`). 라이트/다크 둘 다에서 확인. 다크 값은 `[data-theme="dark"]`와 OS 설정용 `@media` 블록 두 곳에 같이 고친다.
@@ -182,7 +184,8 @@ docker compose up -d --build
   - 작업 상태는 api 메모리에만 (재시작 시 사라짐, 결과는 감사 로그 `db.restore`)
 - 목록 페이지: 데이터베이스(콘솔 밖 DB 포함), 버킷(콘솔 밖 버킷 포함), 액세스 키, 감사 로그(종류 필터·실패만·검색·페이지)
 - 라이트/다크 테마(쿠키 + OS 설정)
-- 테스트 141개 (마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙·예약어, 등록/롤백·남은 리소스, 동시 등록, 시간 제한, SCRAM, 감사 로그 트랜잭션, 권한 최소화, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
+- 테스트 152개 (실제 PG 통합 5개는 `TEST_PG_HOST` 있을 때만, 마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙·예약어, 등록/롤백·남은 리소스, 동시 등록, 시간 제한, SCRAM, 감사 로그 트랜잭션, 권한 최소화, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
+- CTO 리뷰 2차(검증) 수정: commit 실패 시 정리 누락(N1), 재발급 후 비밀번호 소실(N2), 메타DB 시간 제한·503(N3), 버킷 측정 마감(N4), 관리자 접속 api 고정 IP(N5), MySQL 정리 시간 제한(N6), CONSOLE_DB_USER 충돌 기동 거부(N7)
 - CTO 리뷰 1차 수정 (`fix/review-round1`): 외부 서비스 멈춤 시 무기한 대기, 동시 등록 버킷 삭제, PG 로그 평문 비밀번호, 부분 생성 잔존·예약 이름, 감사 로그 실패 시 자격증명 소실·500 내부 예외 노출, 메타DB 슈퍼유저·`/srv` 전체 마운트·관리자 계정 내부망 노출
 
 미구현 (화면에 없음)
