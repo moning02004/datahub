@@ -258,6 +258,7 @@ class OpStepOut(BaseModel):
     label: str
     status: Literal["running", "ok", "failed"]
     ms: int  # 걸린 시간 (진행 중이면 지금까지)
+    depth: int = 0  # 세부 단계(다른 단계 안)면 1 이상
 
 
 class OpProgressOut(BaseModel):

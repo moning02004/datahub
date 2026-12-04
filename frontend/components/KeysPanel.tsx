@@ -7,6 +7,7 @@ import { ago } from "@/lib/format";
 import type { AccessKey, Bucket, KeyCreated, Permission } from "@/lib/types";
 import Dialog from "./Dialog";
 import { IconCopy, IconKey, IconPlus, IconTrash } from "./Icons";
+import { OpSteps, OpStepsDetails, useOpProgress } from "./OpProgress";
 import RowMenu from "./RowMenu";
 import SecretBlock from "./SecretBlock";
 
@@ -28,12 +29,15 @@ export default function KeysPanel({ app, keys, buckets }: { app: string; keys: A
   const [label, setLabel] = useState("");
   const [perm, setPerm] = useState<Permission>("rw");
   const [picked, setPicked] = useState<string[]>([]);
+  const progress = useOpProgress();
 
-  const close = () => { if (!busy) { setModal(null); setError(null); } };
+  const [done, setDone] = useState<string | null>(null); // 회수 끝 안내 (대화상자는 진행 단계를 보여 준 채로 둔다)
+  const close = () => { if (!busy) { setModal(null); setError(null); setDone(null); } };
   const open = () => {
     setLabel(keys.length ? "" : "app");
     setPerm("rw");
     setPicked(buckets.map((b) => b.name));
+    progress.reset();
     setModal({ kind: "issue" });
   };
   const run = async (fn: () => Promise<void>) => {
@@ -72,7 +76,7 @@ export default function KeysPanel({ app, keys, buckets }: { app: string; keys: A
                     <RowMenu label={`${k.name} 작업`} items={[
                       { label: "액세스 키 ID 복사", icon: <IconCopy size={15} />, copy: k.access_key_id },
                       "divider",
-                      { label: "키 회수", icon: <IconTrash size={15} />, danger: true, onSelect: () => setModal({ kind: "revoke", key: k }) },
+                      { label: "키 회수", icon: <IconTrash size={15} />, danger: true, onSelect: () => { progress.reset(); setError(null); setDone(null); setModal({ kind: "revoke", key: k }); } },
                     ]} />
                   </td>
                 </tr>
@@ -87,9 +91,9 @@ export default function KeysPanel({ app, keys, buckets }: { app: string; keys: A
         footer={<>
           <button type="button" className="btn" onClick={close} disabled={busy}>취소</button>
           <button type="button" className="btn btn-primary" disabled={!labelOk || picked.length === 0 || busy} onClick={() => run(async () => {
-            const k = await api.issueKey(app, { label, permission: perm, buckets: picked });
+            const k = await progress.run((opId) => api.issueKey(app, { label, permission: perm, buckets: picked }, opId));
             setModal({ kind: "secret", key: k });
-            router.refresh();
+            progress.refreshPage(router);
           })}>{busy ? "발급 중…" : "발급"}</button>
         </>}>
         <label className="field">
@@ -122,19 +126,22 @@ export default function KeysPanel({ app, keys, buckets }: { app: string; keys: A
           </div>
           <span className="hint">나중에 만든 버킷은 포함되지 않아요. 필요하면 키를 새로 발급하세요.</span>
         </div>
+        <OpSteps steps={progress.steps} running={progress.running} elapsed={progress.elapsed} />
         {error && <div className="notice notice-danger" role="alert">{error}</div>}
       </Dialog>
 
       <Dialog open={modal?.kind === "revoke"} onClose={close} busy={busy} title="액세스 키 회수"
         description={modal?.kind === "revoke" ? <><b>{modal.key.name}</b> (<span className="mono">{modal.key.access_key_id}</span>) 를 회수하면 이 키를 쓰는 앱은 바로 버킷에 접근할 수 없어요.</> : null}
-        footer={<>
+        footer={done ? <button type="button" className="btn btn-primary" onClick={close}>닫기</button> : <>
           <button type="button" className="btn" onClick={close} disabled={busy}>취소</button>
           <button type="button" className="btn btn-danger" disabled={busy} onClick={() => modal?.kind === "revoke" && run(async () => {
-            await api.revokeKey(app, modal.key.access_key_id);
-            setModal(null);
-            router.refresh();
+            await progress.run((opId) => api.revokeKey(app, modal.key.access_key_id, opId));
+            setDone(`${modal.key.name} 키를 회수했어요.`);
+            progress.refreshPage(router);
           })}>{busy ? "회수 중…" : "회수"}</button>
         </>}>
+        {done && <div className="notice notice-ok">{done}</div>}
+        <OpSteps steps={progress.steps} running={progress.running} elapsed={progress.elapsed} />
         {error && <div className="notice notice-danger" role="alert">{error}</div>}
       </Dialog>
 
@@ -144,6 +151,7 @@ export default function KeysPanel({ app, keys, buckets }: { app: string; keys: A
           <>
             <div className="small muted">{PERM[modal.key.permission].label} · {modal.key.buckets.join(", ")}</div>
             <SecretBlock env={modal.key.env} />
+            <OpStepsDetails steps={progress.steps} elapsed={progress.elapsed} />
           </>
         )}
       </Dialog>

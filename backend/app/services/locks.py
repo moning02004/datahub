@@ -25,7 +25,7 @@ ADVISORY_KEY = 0x0DA7AC0  # data-console 프로비저닝 (임의의 고정값)
 @asynccontextmanager
 async def provisioning(session: AsyncSession):
     # 진행 단계: 다른 작업(앱 등록·덤프 교체 등)이 잠금을 쥐고 있으면 여기서 기다린다 → 화면에 보이게
-    async with progress.step("차례 기다리기 (다른 생성 작업이 끝날 때까지)"):
+    async with progress.step("차례 기다리기 (다른 작업이 끝날 때까지)"):
         await _lock.acquire()
         try:
             if session.bind.dialect.name == "postgresql":

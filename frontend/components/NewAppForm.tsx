@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { AppCreated, BucketSpec, Engine } from "@/lib/types";
 import { IconBucket, IconCheck, IconDb, IconKey } from "./Icons";
-import { fmtMs, OpSteps, useOpProgress } from "./OpProgress";
+import { OpSteps, OpStepsDetails, useOpProgress } from "./OpProgress";
 import SecretBlock from "./SecretBlock";
 
 const NAME_RE = /^[a-z][a-z0-9-]{1,31}$/;
@@ -73,10 +73,7 @@ export default function NewAppForm() {
         </ul>
         {result.credentials.notes.map((x) => <div key={x} className="notice notice-warn">{x}</div>)}
         <SecretBlock env={result.credentials.env} />
-        <details>
-          <summary className="small muted" style={{ cursor: "pointer" }}>만든 과정 · 총 {fmtMs(progress.elapsed)}</summary>
-          <div style={{ marginTop: 12 }}><OpSteps steps={progress.steps} running={false} elapsed={progress.elapsed} /></div>
-        </details>
+        <OpStepsDetails steps={progress.steps} elapsed={progress.elapsed} />
         <div className="inline" style={{ justifyContent: "flex-end" }}>
           <Link href={`/apps/${result.name}`} className="btn btn-primary">앱으로 이동</Link>
         </div>

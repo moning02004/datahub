@@ -223,49 +223,69 @@ async def add_user(
 
 @router.put("/db-users/{username}/grants", status_code=204)
 async def set_grants(
-    name: str, username: str, body: GrantsUpdate,
+    name: str, username: str, body: GrantsUpdate, request: Request,
     session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
 ):
     """계정의 DB별 권한을 이 목록대로 맞춘다 (없는 DB 는 회수)."""
-    app = await _app(session, name)
-    u = _user(app, username)
-    if u.role == "owner":
-        raise HTTPException(400, "소유자 계정의 권한은 바꿀 수 없어요")
-    wanted = _resolve(app, body.grants)
-    # commit 실패·audit.record 실패(rollback) 뒤엔 ORM 객체가 만료된다 → 쓸 값은 미리 꺼낸다
-    app_name, engine, username, host = app.name, app.db_engine, u.username, u.host_pattern
-    current = {g.database.name: g for g in u.grants}
-    dbs = {d.name: d for d in app.databases}
-    changes: dict[str, str] = {}
-    try:
-        for db, g in list(current.items()):
-            if db not in wanted:
-                await _revoke(engine, app_name, username, host, db)
-                u.grants.remove(g)
-                changes[db] = "회수"
-        for db, role in wanted.items():
-            if db in current and current[db].role == role:
-                continue
-            await _grant(engine, app_name, username, host, db, role)
-            if db in current:
-                current[db].role = role
-            else:
-                u.grants.append(DbGrant(database=dbs[db], role=role))
-            changes[db] = role
-        await session.commit()
-    except Exception as e:
-        await session.rollback()
-        await audit.record(session, actor, "dbuser.grants", username, ok=False, error=str(e), applied=changes)
-        raise HTTPException(500, f"권한 변경 중 실패 (일부만 바뀌었을 수 있어요: {changes}). 원인은 감사 로그에 있어요") from e
+    op = progress.begin(request)
+    # 프로비저닝 잠금 안에서: 장부 commit 결과가 불명일 때 원래 트랜잭션이 끝나기를 기다려 확인할 수 있게 (ledger)
+    async with locks.provisioning(session):
+        app = await _app(session, name)
+        u = _user(app, username)
+        if u.role == "owner":
+            raise HTTPException(400, "소유자 계정의 권한은 바꿀 수 없어요")
+        wanted = _resolve(app, body.grants)
+        # commit 실패·audit.record 실패(rollback) 뒤엔 ORM 객체가 만료된다 → 쓸 값은 미리 꺼낸다
+        app_id, app_name, engine, username, host = app.id, app.name, app.db_engine, u.username, u.host_pattern
+        current = {g.database.name: g for g in u.grants}
+        dbs = {d.name: d for d in app.databases}
+        changes: dict[str, str] = {}
+        try:
+            for db, g in list(current.items()):
+                if db not in wanted:
+                    async with op.step(f"{db} 권한 회수 (만든 객체는 소유자에게)"):
+                        await _revoke(engine, app_name, username, host, db)
+                    u.grants.remove(g)
+                    changes[db] = "회수"
+            for db, role in wanted.items():
+                if db in current and current[db].role == role:
+                    continue
+                async with op.step(f"{db} 권한 주기 ({role})"):
+                    await _grant(engine, app_name, username, host, db, role)
+                if db in current:
+                    current[db].role = role
+                else:
+                    u.grants.append(DbGrant(database=dbs[db], role=role))
+                changes[db] = role
+            async with op.step("장부에 저장 (commit)"):
+                await ledger.commit_verified(session, lambda c: _grants_saved(app_id, username, wanted, c),
+                                             f"grants {username}")
+        except Exception as e:
+            await session.rollback()
+            await audit.record(session, actor, "dbuser.grants", username, ok=False, error=str(e), applied=changes,
+                               steps=op.summary())
+            if isinstance(e, ledger.CommitUnknown):
+                raise HTTPException(503, f"서버 권한은 바꿨지만 장부 저장 결과를 확인하지 못했어요 ({changes}). "
+                                         "새로 고침해서 확인하세요") from e
+            raise HTTPException(500, f"권한 변경 중 실패 (일부만 바뀌었을 수 있어요: {changes}). 원인은 감사 로그에 있어요") from e
     # 서버 권한은 이미 바뀌었다 → 감사 로그를 같은 트랜잭션에 넣으면 감사 실패 때 장부만 옛 권한으로 남는다.
     # 장부를 먼저 맞추고 기록은 record (실패해도 예외 없음, 위에서 꺼내 둔 값만 쓴다)
-    await audit.record(session, actor, "dbuser.grants", username, app=app_name, changes=changes)
+    await audit.record(session, actor, "dbuser.grants", username, app=app_name, changes=changes, steps=op.summary())
+
+
+async def _grants_saved(app_id: int, user: str, wanted: dict[str, str], s: AsyncSession) -> bool:
+    rows = await s.execute(select(Database.name, DbGrant.role).select_from(DbGrant)
+                           .join(DbGrant.database).join(DbGrant.user)
+                           .where(DbUser.app_id == app_id, DbUser.username == user))
+    return dict(rows.all()) == wanted
 
 
 @router.post("/db-users/{username}/reset-password", response_model=DbUserSecret)
 async def reset_password(
-    name: str, username: str, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)
+    name: str, username: str, request: Request,
+    session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
 ):
+    op = progress.begin(request)
     app = await _app(session, name)
     u = _user(app, username)
     pw = naming.new_password()
@@ -276,43 +296,57 @@ async def reset_password(
     dbs = sorted((g.database.name for g in u.grants), key=order.index)
     out = DbUserSecret(username=user, env=_env(engine, app_name, user, pw, dbs))
     try:
-        if engine == "postgres":
-            await pg_admin.set_password(user, pw)
-        else:
-            await mysql_admin.set_password(user, host, pw)
+        async with op.step(f"{user} 비밀번호 바꾸기"):
+            if engine == "postgres":
+                await pg_admin.set_password(user, pw)
+            else:
+                await mysql_admin.set_password(user, host, pw)
     except Exception as e:
-        await audit.record(session, actor, "dbuser.reset_password", user, ok=False, error=str(e))
+        await audit.record(session, actor, "dbuser.reset_password", user, ok=False, error=str(e), steps=op.summary())
         raise HTTPException(500, "비밀번호 재발급 실패 (원인은 감사 로그에 있어요)") from e
-    await audit.record(session, actor, "dbuser.reset_password", user, app=app_name)
+    async with op.step("감사 로그 기록"):  # 실패해도 예외 없음 (새 비밀번호는 응답에 담는다)
+        await audit.record(session, actor, "dbuser.reset_password", user, app=app_name, steps=op.summary())
     return out
 
 
 @router.delete("/db-users/{username}", status_code=204)
 async def delete_user(
-    name: str, username: str, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)
+    name: str, username: str, request: Request,
+    session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
 ):
-    app = await _app(session, name)
-    u = _user(app, username)
-    if u.role == "owner":
-        raise HTTPException(400, "소유자 계정은 지울 수 없어요 (앱 삭제 시 함께 지워져요)")
-    app_name, engine, host, raw_host = app.name, app.db_engine, _host(app, u), u.host_pattern
-    db_names = [d.name for d in app.databases]
-    try:
-        # 권한이 없는 DB에도 객체가 남았을 수 있으니 앱의 모든 DB에서 정리
-        for db in db_names:
-            if engine == "postgres":
-                await pg_admin.purge(db, naming.db_name(app_name), username)
-            else:
-                await _revoke(engine, app_name, username, raw_host, db)
-        if engine == "postgres":
-            await pg_admin.drop_login(username)
-        else:
-            await mysql_admin.drop_login(username, host)
-        await session.delete(u)
-        await session.commit()
-    except Exception as e:
-        await session.rollback()
-        await audit.record(session, actor, "dbuser.delete", username, ok=False, error=str(e))
-        raise HTTPException(500, "계정 삭제 실패 (원인은 감사 로그에 있어요)") from e
+    op = progress.begin(request)
+    async with locks.provisioning(session):  # 장부 commit 결과 확인용 (set_grants 참고)
+        app = await _app(session, name)
+        u = _user(app, username)
+        if u.role == "owner":
+            raise HTTPException(400, "소유자 계정은 지울 수 없어요 (앱 삭제 시 함께 지워져요)")
+        app_id, app_name, engine, host, raw_host = app.id, app.name, app.db_engine, _host(app, u), u.host_pattern
+        db_names = [d.name for d in app.databases]
+        try:
+            # 권한이 없는 DB에도 객체가 남았을 수 있으니 앱의 모든 DB에서 정리
+            for db in db_names:
+                async with op.step(f"{db} 에서 객체 넘기고 권한 정리"):
+                    if engine == "postgres":
+                        await pg_admin.purge(db, naming.db_name(app_name), username)
+                    else:
+                        await _revoke(engine, app_name, username, raw_host, db)
+            async with op.step(f"계정 {username} 지우기"):
+                if engine == "postgres":
+                    await pg_admin.drop_login(username)
+                else:
+                    await mysql_admin.drop_login(username, host)
+            await session.delete(u)
+            async with op.step("장부에 저장 (commit)"):
+                await ledger.commit_verified(session, lambda c: _user_gone(app_id, username, c), f"delete {username}")
+        except Exception as e:
+            await session.rollback()
+            await audit.record(session, actor, "dbuser.delete", username, ok=False, error=str(e), steps=op.summary())
+            if isinstance(e, ledger.CommitUnknown):
+                raise HTTPException(503, "서버에서는 계정을 지웠지만 장부 저장 결과를 확인하지 못했어요. 새로 고침해서 확인하세요") from e
+            raise HTTPException(500, "계정 삭제 실패 (원인은 감사 로그에 있어요)") from e
     # 계정은 이미 서버에서 지워졌다 → 장부 commit 과 감사 기록을 분리 (set_grants 와 같은 이유)
-    await audit.record(session, actor, "dbuser.delete", username, app=app_name)
+    await audit.record(session, actor, "dbuser.delete", username, app=app_name, steps=op.summary())
+
+
+async def _user_gone(app_id: int, user: str, s: AsyncSession) -> bool:
+    return not await _user_saved(app_id, user, s)

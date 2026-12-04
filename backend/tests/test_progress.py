@@ -144,7 +144,119 @@ def test_service_steps_attach_to_current_op():
     assert asyncio.run(run()) == ["바깥", "안쪽"]
 
 
+def test_nested_steps_have_depth():
+    async def run():
+        op = progress.begin(None)
+        async with op.step("권한 주기"):
+            async with progress.step("Postgres 접속"):
+                pass
+        async with op.step("장부에 저장"):
+            pass
+        return [(x["label"], x["depth"]) for x in op.view()["steps"]], op.summary()
+
+    view, summary = asyncio.run(run())
+    assert view == [("권한 주기", 0), ("Postgres 접속", 1), ("장부에 저장", 0)]
+    assert summary[1]["depth"] == 1 and "depth" not in summary[0]
+
+
 def test_meta_db_commits_without_waiting_for_fsync():
     kw = dbmod._engine_kwargs("postgresql+asyncpg://u:p@h/console")
     assert kw["connect_args"]["server_settings"] == {"synchronous_commit": "off"}
     assert "connect_args" not in dbmod._engine_kwargs("sqlite+aiosqlite:///x.db")
+
+
+# ---------------------------------------------------------------- 계정 추가·키 발급 (test_accounts 의 가짜 서비스)
+
+from .test_accounts import client as acc_client  # noqa: E402,F401  (fixture)
+
+
+def test_db_user_steps(acc_client):  # noqa: F811
+    r = acc_client.post("/apps/blog/db-users", json={"suffix": "bi", "grants": [{"database": "blog", "role": "readonly"}]},
+                        headers={"X-Console-Op": OP})
+    assert r.status_code == 201, r.text
+    labels = [(x["label"], x["status"]) for x in acc_client.get(f"/ops/{OP}").json()["steps"]]
+    assert labels[0][0].startswith("차례 기다리기")
+    assert ("계정 blog_bi 만들기", "ok") in labels and ("blog 권한 주기 (readonly)", "ok") in labels
+    assert labels[-1] == ("장부에 저장 (commit)", "ok")
+    # 한 번만 보여 주는 비밀번호는 단계·감사 로그에 없다
+    pw = r.json()["env"]["DATABASE_URL"].split(":")[2].split("@")[0]
+    assert pw not in str(labels) and pw not in str(acc_client.get("/audit").json()[0]["detail"])
+
+
+def test_key_issue_steps(acc_client):  # noqa: F811
+    r = acc_client.post("/apps/blog/keys", json={"label": "cdn", "permission": "ro", "buckets": ["blog-public"]},
+                        headers={"X-Console-Op": OP})
+    assert r.status_code == 201, r.text
+    labels = [(x["label"], x["status"]) for x in acc_client.get(f"/ops/{OP}").json()["steps"]]
+    assert labels == [("RustFS 에 키 발급 (버킷 정책 포함)", "ok"), ("장부에 저장 (commit)", "ok")]
+    assert "SECRET" not in str(acc_client.get("/audit").json()[0]["detail"])
+
+
+def test_key_issue_commit_timeout_but_saved(acc_client, monkeypatch):  # noqa: F811
+    _commit_fails_once(monkeypatch, really_commit=True)
+    r = acc_client.post("/apps/blog/keys", json={"label": "cdn"})
+    assert r.status_code == 201, r.text
+    assert r.json()["env"]["S3_SECRET_ACCESS_KEY"] == "SECRET"  # 시크릿을 잃지 않는다
+    assert not any(c[0] == "revoke" for c in acc_client.calls)
+
+
+def _labels(c):
+    return [(x["label"], x["status"]) for x in c.get(f"/ops/{OP}").json()["steps"]]
+
+
+def _add_bi(c):
+    c.post("/apps/blog/databases", json={"suffix": "analytics"})
+    r = c.post("/apps/blog/db-users", json={"suffix": "bi", "grants": [{"database": "blog", "role": "readonly"}]})
+    assert r.status_code == 201, r.text
+
+
+def test_grants_delete_reset_revoke_steps(acc_client):  # noqa: F811
+    _add_bi(acc_client)
+    h = {"X-Console-Op": OP}
+    r = acc_client.put("/apps/blog/db-users/blog_bi/grants",
+                       json={"grants": [{"database": "blog_analytics", "role": "full"}]}, headers=h)
+    assert r.status_code == 204, r.text
+    labels = _labels(acc_client)
+    assert ("blog 권한 회수 (만든 객체는 소유자에게)", "ok") in labels
+    assert ("blog_analytics 권한 주기 (full)", "ok") in labels and labels[-1] == ("장부에 저장 (commit)", "ok")
+
+    r = acc_client.post("/apps/blog/db-users/blog_bi/reset-password", headers=h)
+    assert r.status_code == 200
+    assert [x[0] for x in _labels(acc_client)] == ["blog_bi 비밀번호 바꾸기", "감사 로그 기록"]
+
+    assert acc_client.delete("/apps/blog/db-users/blog_bi", headers=h).status_code == 204
+    labels = _labels(acc_client)
+    assert ("blog 에서 객체 넘기고 권한 정리", "ok") in labels and ("blog_analytics 에서 객체 넘기고 권한 정리", "ok") in labels
+    assert ("계정 blog_bi 지우기", "ok") in labels and labels[-1] == ("장부에 저장 (commit)", "ok")
+
+    k = acc_client.post("/apps/blog/keys", json={"label": "cdn"}).json()
+    assert acc_client.delete(f"/apps/blog/keys/{k['access_key_id']}", headers=h).status_code == 204
+    assert [x[0] for x in _labels(acc_client)][-2:] == [f"RustFS 에서 키 {k['access_key_id']} 회수", "장부에 저장 (commit)"]
+
+
+def test_grants_commit_timeout_but_saved(acc_client, monkeypatch):  # noqa: F811
+    _add_bi(acc_client)
+    _commit_fails_once(monkeypatch, really_commit=True)
+    r = acc_client.put("/apps/blog/db-users/blog_bi/grants",
+                       json={"grants": [{"database": "blog", "role": "full"}, {"database": "blog_analytics", "role": "readonly"}]})
+    assert r.status_code == 204, r.text  # 장부를 다시 확인해 지금 권한과 같으면 성공
+    u = next(u for u in acc_client.get("/apps/blog").json()["db_users"] if u["username"] == "blog_bi")
+    assert u["grants"] == [{"database": "blog", "role": "full"}, {"database": "blog_analytics", "role": "readonly"}]
+
+
+def test_grants_commit_timeout_not_saved_is_error(acc_client, monkeypatch):  # noqa: F811
+    _add_bi(acc_client)
+    _commit_fails_once(monkeypatch, really_commit=False)
+    r = acc_client.put("/apps/blog/db-users/blog_bi/grants", json={"grants": [{"database": "blog", "role": "full"}]})
+    assert r.status_code == 500 and "일부만 바뀌었을 수" in r.json()["detail"]
+
+
+def test_delete_and_revoke_commit_timeout_but_saved(acc_client, monkeypatch):  # noqa: F811
+    _add_bi(acc_client)
+    k = acc_client.post("/apps/blog/keys", json={"label": "cdn"}).json()
+    _commit_fails_once(monkeypatch, really_commit=True)
+    assert acc_client.delete("/apps/blog/db-users/blog_bi").status_code == 204
+    _commit_fails_once(monkeypatch, really_commit=True)
+    assert acc_client.delete(f"/apps/blog/keys/{k['access_key_id']}").status_code == 204
+    assert all(u["username"] != "blog_bi" for u in acc_client.get("/apps/blog").json()["db_users"])
+    assert all(x["name"] != "blog-cdn" for x in acc_client.get("/keys").json())

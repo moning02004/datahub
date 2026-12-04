@@ -12,7 +12,7 @@ from ..db import get_session
 from ..deps import current_actor
 from ..models import AccessKey, App
 from ..schemas import KeyCreate, KeyCreated
-from ..services import ledger, progress, s3_admin
+from ..services import ledger, locks, progress, s3_admin
 
 router = APIRouter(prefix="/apps/{name}/keys")
 
@@ -78,20 +78,31 @@ async def _key_saved(key_id: str, s: AsyncSession) -> bool:
 
 @router.delete("/{access_key_id}", status_code=204)
 async def revoke(
-    name: str, access_key_id: str, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)
+    name: str, access_key_id: str, request: Request,
+    session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
 ):
-    k = await session.scalar(
-        select(AccessKey).join(App).where(App.name == name, AccessKey.access_key_id == access_key_id)
-    )
-    if not k:
-        raise HTTPException(404, "이 앱의 키가 아니에요")
-    key_name = k.name  # commit 실패 뒤엔 ORM 속성 접근이 PendingRollbackError → try 전에 꺼낸다
-    try:
-        await run_in_threadpool(s3_admin.revoke_key, k.access_key_id)
-        await session.delete(k)
-        await session.commit()
-    except Exception as e:
-        await session.rollback()
-        await audit.record(session, actor, "key.revoke", key_name, ok=False, error=str(e))
-        raise HTTPException(500, "키 회수 실패 (원인은 감사 로그에 있어요)") from e
-    await audit.record(session, actor, "key.revoke", key_name, access_key_id=access_key_id)
+    op = progress.begin(request)
+    async with locks.provisioning(session):  # 장부 commit 결과가 불명일 때 원래 트랜잭션을 기다려 확인 (ledger)
+        k = await session.scalar(
+            select(AccessKey).join(App).where(App.name == name, AccessKey.access_key_id == access_key_id)
+        )
+        if not k:
+            raise HTTPException(404, "이 앱의 키가 아니에요")
+        key_name = k.name  # commit 실패 뒤엔 ORM 속성 접근이 PendingRollbackError → try 전에 꺼낸다
+        try:
+            async with op.step(f"RustFS 에서 키 {access_key_id} 회수"):
+                await run_in_threadpool(s3_admin.revoke_key, access_key_id)
+            await session.delete(k)
+            async with op.step("장부에 저장 (commit)"):
+                await ledger.commit_verified(session, lambda c: _key_gone(access_key_id, c), f"revoke {access_key_id}")
+        except Exception as e:
+            await session.rollback()
+            await audit.record(session, actor, "key.revoke", key_name, ok=False, error=str(e), steps=op.summary())
+            if isinstance(e, ledger.CommitUnknown):
+                raise HTTPException(503, "RustFS 에서는 키를 회수했지만 장부 저장 결과를 확인하지 못했어요. 새로 고침해서 확인하세요") from e
+            raise HTTPException(500, "키 회수 실패 (원인은 감사 로그에 있어요)") from e
+    await audit.record(session, actor, "key.revoke", key_name, access_key_id=access_key_id, steps=op.summary())
+
+
+async def _key_gone(key_id: str, s: AsyncSession) -> bool:
+    return not await _key_saved(key_id, s)

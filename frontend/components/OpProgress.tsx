@@ -85,6 +85,17 @@ export function useOpProgress() {
   return { steps: all, elapsed, running, run, reset, refreshPage, refreshing: refresh !== null && refresh.ms === null };
 }
 
+/** 끝난 작업의 단계를 접어서 (결과·시크릿 화면 아래). 단계가 없으면 아무것도 안 그린다 */
+export function OpStepsDetails({ steps, elapsed, title = "만든 과정" }: { steps: OpStep[]; elapsed: number; title?: string }) {
+  if (steps.length === 0) return null;
+  return (
+    <details>
+      <summary className="small muted" style={{ cursor: "pointer" }}>{title} · 총 {fmtMs(elapsed)}</summary>
+      <div style={{ marginTop: 12 }}><OpSteps steps={steps} running={false} elapsed={elapsed} /></div>
+    </details>
+  );
+}
+
 /** 진행 단계 목록. 진행 중인 단계는 돌아가는 표시, 오래 걸린 단계(3초+)는 경고색 */
 export function OpSteps({ steps, running, elapsed }: { steps: OpStep[]; running: boolean; elapsed: number }) {
   if (!running && steps.length === 0) return null;
@@ -95,7 +106,8 @@ export function OpSteps({ steps, running, elapsed }: { steps: OpStep[]; running:
           <li className="op-step op-running"><span className="op-icon"><span className="op-spinner" /></span><span className="op-label">요청 보내는 중…</span></li>
         )}
         {steps.map((s, i) => (
-          <li key={i} className={`op-step op-${s.status}${s.status !== "running" && s.ms >= SLOW_MS ? " op-slow" : ""}`}>
+          <li key={i} className={`op-step op-${s.status}${s.status !== "running" && s.ms >= SLOW_MS ? " op-slow" : ""}${s.depth ? " op-sub" : ""}`}
+            style={s.depth ? { paddingLeft: 28 * s.depth } : undefined}>
             <span className="op-icon">
               {s.status === "running" ? <span className="op-spinner" /> : s.status === "ok" ? <IconCheck size={12} /> : <IconX size={12} />}
             </span>

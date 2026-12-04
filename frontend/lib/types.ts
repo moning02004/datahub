@@ -107,5 +107,5 @@ export interface GrantIn { database: string; role: GrantRole }
 
 /** 생성 작업의 진행 단계 (backend schemas.OpProgressOut, services/progress.py). 비밀번호·시크릿은 담지 않는다 */
 export type OpStatus = "running" | "ok" | "failed";
-export interface OpStep { label: string; status: OpStatus; ms: number }
+export interface OpStep { label: string; status: OpStatus; ms: number; depth?: number }  // depth: 세부 단계면 1+
 export interface OpProgress { steps: OpStep[]; elapsed_ms: number }

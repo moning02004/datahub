@@ -67,14 +67,17 @@ export const api = {
 
   addDatabase: (app: string, suffix: string, opId?: string) =>
     req<AppDatabase>(`/apps/${enc(app)}/databases`, withOp(post({ suffix }), opId)),
-  addDbUser: (app: string, suffix: string, grants: GrantIn[]) => req<DbUserSecret>(`/apps/${enc(app)}/db-users`, post({ suffix, grants })),
-  setGrants: (app: string, user: string, grants: GrantIn[]) =>
-    req<void>(`/apps/${enc(app)}/db-users/${enc(user)}/grants`, { method: "PUT", body: JSON.stringify({ grants }) }),
-  resetDbPassword: (app: string, user: string) => req<DbUserSecret>(`/apps/${enc(app)}/db-users/${enc(user)}/reset-password`, post()),
-  deleteDbUser: (app: string, user: string) => req<void>(`/apps/${enc(app)}/db-users/${enc(user)}`, { method: "DELETE" }),
+  addDbUser: (app: string, suffix: string, grants: GrantIn[], opId?: string) =>
+    req<DbUserSecret>(`/apps/${enc(app)}/db-users`, withOp(post({ suffix, grants }), opId)),
+  setGrants: (app: string, user: string, grants: GrantIn[], opId?: string) =>
+    req<void>(`/apps/${enc(app)}/db-users/${enc(user)}/grants`, withOp({ method: "PUT", body: JSON.stringify({ grants }) }, opId)),
+  resetDbPassword: (app: string, user: string, opId?: string) =>
+    req<DbUserSecret>(`/apps/${enc(app)}/db-users/${enc(user)}/reset-password`, withOp(post(), opId)),
+  deleteDbUser: (app: string, user: string, opId?: string) =>
+    req<void>(`/apps/${enc(app)}/db-users/${enc(user)}`, withOp({ method: "DELETE" }, opId)),
 
-  issueKey: (app: string, body: KeyCreate) => req<KeyCreated>(`/apps/${enc(app)}/keys`, post(body)),
-  revokeKey: (app: string, ak: string) => req<void>(`/apps/${enc(app)}/keys/${enc(ak)}`, { method: "DELETE" }),
+  issueKey: (app: string, body: KeyCreate, opId?: string) => req<KeyCreated>(`/apps/${enc(app)}/keys`, withOp(post(body), opId)),
+  revokeKey: (app: string, ak: string, opId?: string) => req<void>(`/apps/${enc(app)}/keys/${enc(ak)}`, withOp({ method: "DELETE" }, opId)),
 
   addBucket: (app: string, spec: BucketSpec, opId?: string) => req<Bucket>(`/apps/${enc(app)}/buckets`, withOp(post(spec), opId)),
   bucketObjects: (app: string, bucket: string, prefix = "") =>

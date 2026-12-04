@@ -27,6 +27,7 @@ _OP_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 @dataclass
 class Step:
     label: str
+    depth: int = 0  # 다른 단계 안에서 시작한 세부 단계면 1 이상 (화면에서 들여쓰기)
     status: str = "running"  # running | ok | failed
     started: float = field(default_factory=time.monotonic)
     ms: int | None = None
@@ -40,11 +41,13 @@ class Op:
     id: str | None
     started: float = field(default_factory=time.monotonic)
     steps: list[Step] = field(default_factory=list)
+    _depth: int = 0  # 한 요청 안의 단계는 순서대로 돈다 (병렬 없음) → 단순 카운터로 충분
 
     @asynccontextmanager
     async def step(self, label: str):
-        s = Step(label)
+        s = Step(label, depth=self._depth)
         self.steps.append(s)
+        self._depth += 1
         try:
             yield s
         except BaseException:
@@ -53,15 +56,18 @@ class Op:
         else:
             s.status = "ok"
         finally:
+            self._depth -= 1
             s.ms = int((time.monotonic() - s.started) * 1000)
 
     def view(self) -> dict:
-        return {"steps": [{"label": s.label, "status": s.status, "ms": s.elapsed_ms()} for s in self.steps],
+        return {"steps": [{"label": s.label, "status": s.status, "ms": s.elapsed_ms(), "depth": s.depth}
+                          for s in self.steps],
                 "elapsed_ms": int((time.monotonic() - self.started) * 1000)}
 
     def summary(self) -> list[dict]:
         """감사 로그용: [{"step": 이름, "ms": 걸린 시간, "ok": 성공 여부}]"""
-        return [{"step": s.label, "ms": s.elapsed_ms(), "ok": s.status == "ok"} for s in self.steps]
+        return [{"step": s.label, "ms": s.elapsed_ms(), "ok": s.status == "ok", **({"depth": s.depth} if s.depth else {})}
+                for s in self.steps]
 
 
 _ops: "OrderedDict[str, Op]" = OrderedDict()
