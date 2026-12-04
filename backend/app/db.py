@@ -5,7 +5,7 @@ from sqlalchemy.orm import DeclarativeBase
 
 from .config import get_settings
 
-engine = create_async_engine(get_settings().console_database_url, pool_pre_ping=True)
+engine = create_async_engine(get_settings().console_url, pool_pre_ping=True)
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 

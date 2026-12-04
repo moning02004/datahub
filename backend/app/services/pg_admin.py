@@ -277,11 +277,73 @@ async def harden() -> None:
     """기동 시: 앱 계정이 콘솔 메타DB·postgres·관리자 기본 DB 에 접속하지 못하게 PUBLIC CONNECT 회수.
     (DB 이름·역할 이름 목록은 PG 카탈로그 특성상 숨길 수 없다)"""
     s = get_settings()
-    console = s.console_database_url.rsplit("/", 1)[-1].split("?")[0]
+    console = s.console_url.rsplit("/", 1)[-1].split("?")[0]
     async with connect() as c:
         for db in {console, "postgres", "template1", s.pg_superuser}:
             if await c.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", db):
                 await c.execute(f'REVOKE CONNECT, TEMPORARY ON DATABASE "{db.replace(chr(34), "")}" FROM PUBLIC')
+
+
+async def ensure_console_role(user: str, password: str) -> None:
+    """콘솔 메타DB 전용 역할: 로그인만 되는 일반 역할 (SUPERUSER·CREATEDB·CREATEROLE 없음).
+    기동할 때마다 속성과 비밀번호(.env 의 CONSOLE_DB_PASSWORD)를 맞춘다 — 비밀번호를 바꾸면 재시작만 하면 된다."""
+    u = pg_ident(user)
+    attrs = f"LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '{pg_scram_verifier(password)}'"
+    async with connect() as c:
+        exists = await c.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", user)
+        await c.execute(f"{'ALTER' if exists else 'CREATE'} ROLE {u} {attrs}")
+
+
+_ALTER_KIND = {"r": "TABLE", "p": "TABLE", "f": "FOREIGN TABLE", "v": "VIEW", "m": "MATERIALIZED VIEW", "S": "SEQUENCE"}
+
+
+async def adopt_console_database(db: str, owner: str) -> list[str]:
+    """console DB 와 그 안의 객체(예전에 슈퍼유저로 만든 테이블·시퀀스)를 전용 역할 소유로 옮긴다.
+    REASSIGN OWNED BY <부트스트랩 슈퍼유저> 는 시스템 객체 때문에 실패하므로 public 스키마 객체를 하나씩 옮긴다.
+    컬럼에 딸린 시퀀스(serial/identity)는 테이블을 옮기면 같이 옮겨진다. 옮긴 객체 이름 목록을 돌려준다."""
+    d, o = pg_ident(db), pg_ident(owner)
+    async with connect() as c:
+        if await c.fetchval("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = $1", db) != owner:
+            await c.execute(f"ALTER DATABASE {d} OWNER TO {o}")
+    moved = []
+    async with connect(db) as c:
+        rows = await c.fetch(
+            "SELECT c.relname, c.relkind::text AS relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "  # "char" 은 asyncpg 에서 bytes
+            "WHERE n.nspname = 'public' AND c.relkind IN ('r','p','f','v','m','S') AND pg_get_userbyid(c.relowner) <> $1 "
+            "AND NOT (c.relkind = 'S' AND EXISTS (SELECT 1 FROM pg_depend dep WHERE dep.objid = c.oid AND dep.deptype IN ('a','i'))) "
+            "ORDER BY c.relkind DESC, c.relname",  # 테이블 먼저 (딸린 시퀀스가 따라감)
+            owner,
+        )
+        for r in rows:
+            try:
+                ident = pg_ident(r["relname"])
+            except ValueError:
+                log.warning("console DB: 이름이 예상과 달라 소유권을 옮기지 않음: %r", r["relname"])
+                continue
+            await c.execute(f"ALTER {_ALTER_KIND[r['relkind']]} public.{ident} OWNER TO {o}")
+            moved.append(r["relname"])
+    return moved
+
+
+async def superuser_reachable_from_anywhere() -> bool:
+    """pg_hba 에서 슈퍼유저가 아무 주소에서나 비밀번호로 접속할 수 있으면 True (첫 번째로 맞는 규칙 기준)."""
+    su = get_settings().pg_superuser
+    async with connect() as c:
+        rows = await c.fetch(
+            "SELECT type, user_name, address, netmask, auth_method FROM pg_hba_file_rules "
+            "WHERE error IS NULL ORDER BY rule_number"
+        )
+    for r in rows:
+        if r["type"] not in ("host", "hostssl", "hostnossl"):
+            continue
+        users = r["user_name"] or []
+        if not ("all" in users or su in users):
+            continue
+        if r["address"] in ("samenet", "samehost"):
+            continue
+        if r["address"] == "all" or r["netmask"] in ("0.0.0.0", "::"):
+            return r["auth_method"] != "reject"
+    return False
 
 
 async def sweep_temp_logins() -> list[str]:

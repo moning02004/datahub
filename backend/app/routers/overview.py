@@ -46,7 +46,7 @@ async def overview() -> Overview:
             _buckets_usage(),
             measure(run_in_threadpool(fs.dir_size, vol), "volumes"),
             measure(run_in_threadpool(fs.dir_size, bak), "backups"),
-            measure(run_in_threadpool(fs.disk_usage, s.data_root), "disk"),
+            measure(run_in_threadpool(fs.disk_usage, fs.disk_path(s.data_root)), "disk"),
         )
     )
     return Overview(

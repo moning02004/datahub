@@ -3,6 +3,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
+from sqlalchemy.engine import make_url
 
 from .config import get_settings
 from .db import init_db
@@ -24,7 +25,7 @@ async def startup_hardening() -> None:
     removed = sweep_upload_temp_files()
     if removed:
         log.warning("startup cleanup: removed %d leftover upload temp files", removed)
-    if not get_settings().console_database_url.startswith("postgresql"):
+    if not get_settings().console_url.startswith("postgresql"):
         return
     for name, fn in (("pg harden", pg_admin.harden), ("pg temp logins", pg_admin.sweep_temp_logins),
                      ("mysql temp users", mysql_admin.sweep_temp_users)):
@@ -34,17 +35,48 @@ async def startup_hardening() -> None:
                 log.warning("startup cleanup %s: %s", name, r)
         except Exception as e:  # noqa: BLE001
             log.warning("startup cleanup %s failed: %s", name, e)
+    await security_warnings()
+
+
+async def security_warnings() -> list[str]:
+    """배포 설정 점검 (바꾸지는 않고 경고만 — 잘못 바꾸면 관리자 접속이 끊긴다). README '권한 최소화' 참고."""
+    s = get_settings()
+    out = []
+    if make_url(s.console_url).username == s.pg_superuser:
+        out.append("콘솔 메타DB 에 PG 슈퍼유저로 접속 중: .env 에 CONSOLE_DB_PASSWORD 를 설정하세요")
+    for msg, check in (("Postgres 슈퍼유저가 모든 주소에서 접속 가능 (pg_hba)", pg_admin.superuser_reachable_from_anywhere),
+                       ("MySQL root@'%' 가 있음: compose 네트워크로 제한하세요", mysql_admin.root_from_anywhere)):
+        try:
+            if await check():
+                out.append(msg)
+        except Exception as e:  # noqa: BLE001
+            log.info("security check skipped (%s): %s", msg, e)
+    for m in out:
+        log.warning("보안 점검: %s", m)
+    return out
 
 
 async def ensure_console_database() -> None:
-    """콘솔 메타데이터 DB가 없으면 관리 대상 Postgres 안에 만든다 (첫 기동용)."""
-    url = get_settings().console_database_url
-    if not url.startswith("postgresql"):
+    """콘솔 메타DB 준비 (슈퍼유저 연결로). 첫 기동이면 DB 를 만들고, 전용 역할(CONSOLE_DB_USER)을 쓰면
+    역할을 만들거나 속성·비밀번호를 맞추고, DB·객체 소유권을 그 역할로 옮긴다 (기존 배포 이전 포함)."""
+    s = get_settings()
+    url = make_url(s.console_url)
+    if not url.drivername.startswith("postgresql"):
         return  # 테스트/로컬 sqlite
-    dbname = url.rsplit("/", 1)[-1].split("?")[0]
+    dbname, user = url.database, url.username
+    dedicated = user != s.pg_superuser
+    if dedicated:
+        if not (url.password or "").isalnum():
+            raise RuntimeError("CONSOLE_DB_PASSWORD 는 영숫자만 쓸 수 있어요 (.env.example 의 생성 명령 참고)")
+        await pg_admin.ensure_console_role(user, url.password)
     async with pg_admin.connect() as c:
         if not await c.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", dbname):
-            await c.execute(f"CREATE DATABASE {pg_admin.pg_ident(dbname)}")
+            owner = f" OWNER {pg_admin.pg_ident(user)}" if dedicated else ""
+            await c.execute(f"CREATE DATABASE {pg_admin.pg_ident(dbname)}{owner}")
+    if dedicated:
+        moved = await pg_admin.adopt_console_database(dbname, user)
+        if moved:
+            log.warning("console DB 객체 소유권을 %s 로 옮김: %s", user, ", ".join(moved))
 
 
 log = logging.getLogger("console")

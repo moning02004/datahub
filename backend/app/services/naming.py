@@ -47,7 +47,7 @@ def check_new_app_name(name: str) -> str:
 
     validate_name(name)
     s = get_settings()
-    console_db = s.console_database_url.rsplit("/", 1)[-1].split("?")[0]
+    console_db = s.console_url.rsplit("/", 1)[-1].split("?")[0]
     reason = reserved_reason(name, {s.pg_superuser, console_db})
     if reason:
         raise ValueError(reason)

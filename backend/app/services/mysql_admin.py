@@ -234,6 +234,14 @@ async def drop_login(user: str, host_pattern: str) -> None:
 
 
 @_limited
+async def root_from_anywhere() -> bool:
+    """root@'%' 가 있으면 True (내부망 어디서나 root 비밀번호 대입 가능)."""
+    async with connect() as c, c.cursor() as cur:
+        await cur.execute("SELECT 1 FROM mysql.user WHERE user = 'root' AND host = '%'")
+        return bool(await cur.fetchone())
+
+
+@_limited
 async def sweep_temp_users() -> list[str]:
     """기동 시: 정리되지 못한 덤프 복원용 임시 유저 삭제 (SET_ANY_DEFINER 를 가진 채 남지 않도록)."""
     async with connect() as c, c.cursor() as cur:
