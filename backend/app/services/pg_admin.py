@@ -8,14 +8,17 @@ from datetime import UTC, datetime, timedelta
 import asyncpg
 
 from ..config import get_settings
+from .limits import bounded
 from .naming import new_password, pg_ident
 
 
 @asynccontextmanager
 async def connect(database: str = "postgres"):
     s = get_settings()
+    # timeout: 접속(TCP + 인증)까지, command_timeout: 문장 하나 (서버가 멈춰도 무기한 기다리지 않게)
     conn = await asyncpg.connect(
-        host=s.pg_host, port=s.pg_port, user=s.pg_superuser, password=s.pg_superpass, database=database, timeout=3
+        host=s.pg_host, port=s.pg_port, user=s.pg_superuser, password=s.pg_superpass, database=database,
+        timeout=s.external_timeout, command_timeout=s.admin_command_timeout,
     )
     try:
         yield conn
@@ -23,22 +26,31 @@ async def connect(database: str = "postgres"):
         await conn.close()
 
 
+async def _ping() -> None:
+    async with connect() as c:
+        await c.fetchval("SELECT 1")
+
+
 async def ping() -> bool:
     try:
-        async with connect() as c:
-            await c.fetchval("SELECT 1")
+        await bounded(_ping())
         return True
     except Exception:
         return False
 
 
-async def database_sizes() -> dict[str, int]:
+async def _database_sizes() -> dict[str, int]:
     async with connect() as c:
         rows = await c.fetch(
             "SELECT datname, pg_database_size(datname) AS size FROM pg_database "
             "WHERE NOT datistemplate AND datname NOT IN ('postgres', 'console')"
         )
     return {r["datname"]: r["size"] for r in rows}
+
+
+async def database_sizes() -> dict[str, int]:
+    """시간 제한(EXTERNAL_TIMEOUT)을 넘으면 TimeoutError."""
+    return await bounded(_database_sizes())
 
 
 async def create_app_db(db: str, user: str, password: str) -> None:

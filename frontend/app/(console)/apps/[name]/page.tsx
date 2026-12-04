@@ -7,7 +7,7 @@ import KeysPanel from "@/components/KeysPanel";
 import DatabasesPanel from "@/components/DatabasesPanel";
 import { ApiError } from "@/lib/api";
 import { api } from "@/lib/server-api";
-import { bytes, engineLabel, when } from "@/lib/format";
+import { engineLabel, measured, when } from "@/lib/format";
 import type { AppDetail } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -81,12 +81,12 @@ function OverviewTab({ app, db }: { app: AppDetail; db: string }) {
       <div className="grid-4">
         <div className="stat">
           <div className="stat-label"><span className="dot" style={{ background: "var(--c-db)" }} />데이터베이스</div>
-          <div className="stat-value">{bytes(app.usage.db_bytes)}</div>
+          <div className="stat-value">{app.db_engine ? measured(app.usage.db_bytes) : "—"}</div>
           <div className="stat-sub">{app.db_engine ? `${engineLabel(app.db_engine)} · ${app.databases.length}개` : "없음"}</div>
         </div>
         <div className="stat">
           <div className="stat-label"><span className="dot" style={{ background: "var(--c-bucket)" }} />버킷</div>
-          <div className="stat-value">{bytes(app.usage.bucket_bytes)}</div>
+          <div className="stat-value">{app.buckets.length ? measured(app.usage.bucket_bytes) : "—"}</div>
           <div className="stat-sub">버킷 {app.buckets.length}개 · 파일 {app.usage.bucket_objects?.toLocaleString() ?? 0}개</div>
         </div>
         <div className="stat">
@@ -107,7 +107,7 @@ function OverviewTab({ app, db }: { app: AppDetail; db: string }) {
                   <td><span className="inline" style={{ gap: 8 }}><span className="dot" style={{ background: "var(--c-db)" }} />데이터베이스</span></td>
                   <td className="mono" style={{ fontWeight: 600 }}>{x.name}</td>
                   <td className="small muted">{engineLabel(app.db_engine)} · 계정 {app.db_users.filter((u) => u.role === "owner" || u.grants.some((g) => g.database === x.name)).length}개</td>
-                  <td className="t-right num">{bytes(x.bytes)}</td>
+                  <td className="t-right num">{measured(x.bytes)}</td>
                   <td className="t-right"><Link href={href("database")} className="small">관리</Link></td>
                 </tr>
               ))}
@@ -116,7 +116,7 @@ function OverviewTab({ app, db }: { app: AppDetail; db: string }) {
                   <td><span className="inline" style={{ gap: 8 }}><span className="dot" style={{ background: "var(--c-bucket)" }} />버킷</span></td>
                   <td className="mono" style={{ fontWeight: 600 }}>{b.name}</td>
                   <td><span className={`badge ${b.access === "public" ? "badge-warn" : ""}`}>{b.access === "public" ? "공개 읽기" : "비공개"}</span></td>
-                  <td className="t-right num">{bytes(b.bytes)}</td>
+                  <td className="t-right num">{measured(b.bytes)}</td>
                   <td className="t-right"><Link href={href("buckets")} className="small">관리</Link></td>
                 </tr>
               ))}

@@ -10,6 +10,7 @@ from functools import lru_cache
 
 import hashlib
 import json
+import time
 from urllib.parse import quote, urlencode
 from datetime import UTC, datetime, timedelta
 
@@ -30,12 +31,20 @@ def client():
 
 
 @lru_cache
+def quick_client():
+    """화면 조회용(상태·버킷 목록·사용량): 짧은 시간 제한, 재시도 없음. RustFS 가 멈추면 빨리 포기한다."""
+    s = get_settings()
+    return _make_client(s.s3_endpoint, read_timeout=s.external_timeout, attempts=1)
+
+
+@lru_cache
 def public_client():
     """서명 URL 전용. 서명에 호스트가 들어가므로 외부에서 접속할 주소로 만든다 (네트워크 호출 없음)."""
     return _make_client(get_settings().s3_public_url)
 
 
-def _make_client(endpoint: str):
+def _make_client(endpoint: str, read_timeout: float = 15, attempts: int = 2):
+    """read_timeout 은 소켓 읽기·쓰기 한 번의 제한 (업로드 분할 하나를 보내고 응답을 기다리는 시간 포함)."""
     s = get_settings()
     return boto3.client(
         "s3",
@@ -43,27 +52,33 @@ def _make_client(endpoint: str):
         region_name=s.s3_region,
         aws_access_key_id=s.rustfs_root_user,
         aws_secret_access_key=s.rustfs_root_password,
-        config=Config(s3={"addressing_style": "path"}, signature_version="s3v4", retries={"max_attempts": 2}, connect_timeout=3, read_timeout=30),
+        config=Config(s3={"addressing_style": "path"}, signature_version="s3v4", retries={"total_max_attempts": attempts}, connect_timeout=3, read_timeout=read_timeout),
     )
 
 
 def ping() -> bool:
     try:
-        client().list_buckets()
+        quick_client().list_buckets()
         return True
     except Exception:
         return False
 
 
 def list_buckets() -> list[str]:
-    return [b["Name"] for b in client().list_buckets().get("Buckets", [])]
+    return [b["Name"] for b in quick_client().list_buckets().get("Buckets", [])]
 
 
-def bucket_usage(bucket: str) -> tuple[int, int]:
+def bucket_usage(bucket: str, deadline: float | None = None) -> tuple[int, int]:
     """(bytes, objects). 객체 전체를 나열하므로 큰 버킷에선 느리다.
+    deadline(time.monotonic 기준)을 넘기면 TimeoutError — 호출한 쪽이 기다리기를 포기해도
+    스레드가 큰 버킷을 끝까지 나열하며 스레드 풀을 붙잡지 않게 한다.
     TODO(next): 캐시 + 백그라운드 갱신, 또는 RustFS 지표/관리 API 사용."""
+    if deadline is None:
+        deadline = time.monotonic() + get_settings().external_timeout
     size = count = 0
-    for page in client().get_paginator("list_objects_v2").paginate(Bucket=bucket):
+    for page in quick_client().get_paginator("list_objects_v2").paginate(Bucket=bucket):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"bucket_usage {bucket}")
         for obj in page.get("Contents", []):
             size += obj["Size"]
             count += 1
@@ -192,7 +207,7 @@ def _admin(method: str, path: str, params: dict | None = None, body: dict | None
     data = json.dumps(body).encode() if body is not None else b""
     req = AWSRequest(method=method, url=url, data=data, headers={"x-amz-content-sha256": hashlib.sha256(data).hexdigest()})
     SigV4Auth(Credentials(s.rustfs_root_user, s.rustfs_root_password), "s3", s.s3_region).add_auth(req)
-    r = httpx.request(method, url, content=data, headers=dict(req.headers), timeout=httpx.Timeout(10, connect=3))
+    r = httpx.request(method, url, content=data, headers=dict(req.headers), timeout=httpx.Timeout(s.external_timeout * 2, connect=3))
     if r.status_code >= 300:
         raise RuntimeError(f"RustFS admin {path}: HTTP {r.status_code} {r.text[:200]}")
     return r.json() if r.content else {}

@@ -3,7 +3,7 @@ import DiskMeter from "@/components/DiskMeter";
 import { IconActivity, IconArrowRight, IconBucket, IconDb, IconKey, IconPlus } from "@/components/Icons";
 import RowMenu from "@/components/RowMenu";
 import { api } from "@/lib/server-api";
-import { actionLabel, ago, bytes, engineLabel } from "@/lib/format";
+import { actionLabel, ago, bytes, engineLabel, measured, sumOrNull } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -45,10 +45,10 @@ export default async function OverviewPage() {
           </section>
 
           <div className="grid-4">
-            <Stat color="var(--c-db)" label="데이터베이스" value={bytes(o.db_postgres_bytes + o.db_mysql_bytes)} sub={`PostgreSQL ${bytes(o.db_postgres_bytes)} · MySQL ${bytes(o.db_mysql_bytes)}`} />
-            <Stat color="var(--c-bucket)" label="버킷" value={bytes(o.buckets_bytes)} sub={`${o.bucket_count}개`} />
-            <Stat color="var(--c-backup)" label="백업" value={bytes(o.backups_bytes)} sub="준비 중" />
-            <Stat color="var(--c-vol)" label="볼륨" value={bytes(o.volumes_bytes)} sub="준비 중" />
+            <Stat color="var(--c-db)" label="데이터베이스" value={measured(sumOrNull(o.db_postgres_bytes, o.db_mysql_bytes))} sub={`PostgreSQL ${measured(o.db_postgres_bytes)} · MySQL ${measured(o.db_mysql_bytes)}`} />
+            <Stat color="var(--c-bucket)" label="버킷" value={measured(o.buckets_bytes)} sub={o.bucket_count == null ? "목록 측정 불가" : `${o.bucket_count}개`} />
+            <Stat color="var(--c-backup)" label="백업" value={measured(o.backups_bytes)} sub="준비 중" />
+            <Stat color="var(--c-vol)" label="볼륨" value={measured(o.volumes_bytes)} sub="준비 중" />
           </div>
         </>
       )}
@@ -75,8 +75,8 @@ export default async function OverviewPage() {
                         </div>
                       </td>
                       <td>{a.db_engine ? <span className="badge badge-tone" style={{ color: a.db_engine === "mysql" ? "var(--c-db)" : "var(--c-bucket)" }}>{engineLabel(a.db_engine)}</span> : <span className="muted">—</span>}</td>
-                      <td className="t-right num">{bytes(a.usage.db_bytes)}</td>
-                      <td className="t-right num">{bytes(a.usage.bucket_bytes)}</td>
+                      <td className="t-right num">{a.db_engine ? measured(a.usage.db_bytes) : "—"}</td>
+                      <td className="t-right num">{a.buckets.length ? measured(a.usage.bucket_bytes) : "—"}</td>
                       <td className="muted small">{ago(a.created_at)}</td>
                       <td className="actions">
                         <RowMenu label={`${a.name} 작업`} items={[

@@ -7,6 +7,16 @@ export function bytes(n: number | null | undefined): string {
   return `${v.toFixed(v >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
+/** 크기 표시. 서버가 null 을 주면 "측정 불가" (서비스 중단·시간 초과 — 0 B 와 구분). */
+export function measured(n: number | null | undefined): string {
+  return n == null ? "측정 불가" : bytes(n);
+}
+
+/** 여러 값의 합. 하나라도 측정 불가면 null */
+export function sumOrNull(...xs: (number | null | undefined)[]): number | null {
+  return xs.some((x) => x == null) ? null : xs.reduce<number>((a, x) => a + (x as number), 0);
+}
+
 export function when(iso: string): string {
   return new Date(iso).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" });
 }

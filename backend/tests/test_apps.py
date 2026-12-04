@@ -48,7 +48,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(apps_router.pg_admin, "drop_app_db", drop_pg)
     monkeypatch.setattr(apps_router.pg_admin, "database_sizes", sizes)
     monkeypatch.setattr(apps_router.mysql_admin, "database_sizes", sizes)
-    monkeypatch.setattr(apps_router.s3_admin, "bucket_usage", lambda b: (0, 0))
+    monkeypatch.setattr(apps_router.s3_admin, "bucket_usage", lambda b, deadline=None: (0, 0))
     monkeypatch.setattr(apps_router.s3_admin, "issue_bucket_key",
                         lambda buckets, name, perm: (calls.append(("key.issue", tuple(buckets), perm)) or ("AKTEST", "SECRET")))
     monkeypatch.setattr(apps_router.s3_admin, "revoke_key", lambda ak: calls.append(("key.revoke", ak)))

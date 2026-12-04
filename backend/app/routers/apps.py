@@ -1,4 +1,5 @@
-import os
+import asyncio
+import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -17,51 +18,55 @@ from ..schemas import (
     DbUserOut,
 )
 from ..services import fs, mysql_admin, naming, pg_admin, s3_admin
+from ..services.limits import gather_limited, measure
 
 router = APIRouter(prefix="/apps")
 
 
-async def bucket_out(b: Bucket) -> BucketOut:
+async def bucket_out(b: Bucket, deadline: float | None = None) -> BucketOut:
+    """사용량을 시간 안에 못 재면 bytes/objects = None (측정 불가)."""
     o = BucketOut.model_validate(b, from_attributes=True)
     if b.access == "public":
         o.public_url = s3_admin.public_url(b.name)
-    try:
-        o.bytes, o.objects = await run_in_threadpool(s3_admin.bucket_usage, b.name)
-    except Exception:
-        pass
+    usage = await measure(run_in_threadpool(s3_admin.bucket_usage, b.name, deadline), f"bucket {b.name}")
+    if usage is not None:
+        o.bytes, o.objects = usage
     return o
 
 
-def _db_sizes(app: App, pg_sizes: dict, my_sizes: dict) -> dict[str, int | None]:
-    sizes = pg_sizes if app.db_engine == "postgres" else my_sizes
+async def buckets_out(buckets: list[Bucket]) -> list[BucketOut]:
+    deadline = time.monotonic() + get_settings().external_timeout
+    return await gather_limited(bucket_out(b, deadline) for b in buckets)
+
+
+def _db_sizes(app: App, pg_sizes: dict | None, my_sizes: dict | None) -> dict[str, int | None]:
+    sizes = (pg_sizes if app.db_engine == "postgres" else my_sizes) or {}
     return {d.name: sizes.get(d.name) for d in app.databases}
 
 
-async def _usage(app: App, pg_sizes: dict, my_sizes: dict, buckets: list[BucketOut]) -> AppUsage:
+async def _usage(app: App, pg_sizes: dict | None, my_sizes: dict | None, buckets: list[BucketOut]) -> AppUsage:
     u = AppUsage()
-    known = [v for v in _db_sizes(app, pg_sizes, my_sizes).values() if v is not None]
-    if known:
-        u.db_bytes = sum(known)
-    known = [b for b in buckets if b.bytes is not None]
-    if known:
-        u.bucket_bytes = sum(b.bytes for b in known)
-        u.bucket_objects = sum(b.objects or 0 for b in known)
+    # 하나라도 측정하지 못하면 합계도 None (일부만 더한 값은 실제보다 작아 보여 오해를 부른다)
+    sizes = list(_db_sizes(app, pg_sizes, my_sizes).values())
+    if sizes and None not in sizes:
+        u.db_bytes = sum(sizes)
+    if buckets and all(b.bytes is not None for b in buckets):
+        u.bucket_bytes = sum(b.bytes for b in buckets)
+        u.bucket_objects = sum(b.objects or 0 for b in buckets)
     if app.volume_path:
-        u.volume_bytes = await run_in_threadpool(fs.dir_size, app.volume_path)
+        u.volume_bytes = await measure(run_in_threadpool(fs.dir_size, app.volume_path), f"volume {app.volume_path}")
     return u
 
 
-async def _sizes() -> tuple[dict, dict]:
-    pg, my = {}, {}
-    try:
-        pg = await pg_admin.database_sizes()
-    except Exception:
-        pass
-    try:
-        my = await mysql_admin.database_sizes()
-    except Exception:
-        pass
-    return pg, my
+async def _sizes(engines: set[str | None]) -> tuple[dict | None, dict | None]:
+    """쓰는 엔진만 병렬 조회 (Postgres 앱만 보는데 멈춘 MySQL 을 기다리지 않게). 실패·시간 초과 = None."""
+    async def none():
+        return None
+
+    return tuple(await asyncio.gather(
+        measure(pg_admin.database_sizes(), "pg sizes") if "postgres" in engines else none(),
+        measure(mysql_admin.database_sizes(), "mysql sizes") if "mysql" in engines else none(),
+    ))
 
 
 @router.get("", response_model=list[AppOut])
@@ -69,10 +74,13 @@ async def list_apps(session: AsyncSession = Depends(get_session)):
     apps = (await session.scalars(
         select(App).order_by(App.name).options(selectinload(App.buckets), selectinload(App.databases))
     )).all()
-    pg, my = await _sizes()
+    (pg, my), all_buckets = await asyncio.gather(
+        _sizes({a.db_engine for a in apps}), buckets_out([b for a in apps for b in a.buckets])
+    )
+    by_name = {b.name: b for b in all_buckets}
     out = []
     for a in apps:
-        buckets = [await bucket_out(b) for b in a.buckets]
+        buckets = [by_name[b.name] for b in a.buckets]
         o = AppOut(name=a.name, db_engine=a.db_engine, buckets=buckets, volume_path=a.volume_path,
                    volume_quota_gb=a.volume_quota_gb, created_at=a.created_at)
         o.usage = await _usage(a, pg, my, buckets)
@@ -90,8 +98,7 @@ async def get_app(name: str, session: AsyncSession = Depends(get_session)):
     )
     if not app:
         raise HTTPException(404, "app not found")
-    pg, my = await _sizes()
-    buckets = [await bucket_out(b) for b in app.buckets]
+    (pg, my), buckets = await asyncio.gather(_sizes({app.db_engine}), buckets_out(app.buckets))
     d = AppDetail(name=app.name, db_engine=app.db_engine, buckets=buckets, volume_path=app.volume_path,
                   volume_quota_gb=app.volume_quota_gb, created_at=app.created_at)
     d.usage = await _usage(app, pg, my, buckets)

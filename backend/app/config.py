@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     session_hours: int = 12
     cookie_secure: bool = False  # HTTPS 리버스 프록시 뒤면 true
 
+    # 외부 서비스 시간 제한(초). 화면 조회(크기·사용량·상태)는 EXTERNAL_TIMEOUT 안에 끝나지 않으면 "측정 불가".
+    # 관리 작업(DDL·권한 변경)은 ADMIN_COMMAND_TIMEOUT (CREATE DATABASE 등은 조금 걸릴 수 있다)
+    external_timeout: float = 5.0
+    admin_command_timeout: float = 60.0
+
     # 덤프 업로드 복원: 최대 크기, 업로드를 잠시 담아 둘 폴더 (비우면 시스템 임시 폴더)
     restore_max_bytes: int = 10 * 1024**3
     restore_tmp_dir: str | None = None

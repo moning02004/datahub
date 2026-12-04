@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import { bytes, engineLabel } from "@/lib/format";
+import { engineLabel, measured } from "@/lib/format";
 import type { AppDatabase, Engine } from "@/lib/types";
 import Dialog from "./Dialog";
 import { IconCopy, IconDb, IconLink, IconPlus, IconUpload } from "./Icons";
@@ -63,7 +63,7 @@ export default function DatabasesPanel({ app, engine, owner, databases, publicHo
                     </span>
                   </td>
                   <td className="small muted" suppressHydrationWarning>{job ? <RestoreStatus job={job} /> : "—"}</td>
-                  <td className="t-right num">{bytes(d.bytes)}</td>
+                  <td className="t-right num">{measured(d.bytes)}</td>
                   <td className="actions">
                     <RowMenu label={`${d.name} 작업`} items={[
                       { label: "덤프 가져오기", icon: <IconUpload size={15} />, onSelect: () => setRestoreDb(d.name) },
