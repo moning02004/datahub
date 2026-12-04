@@ -17,6 +17,7 @@ from ..deps import current_actor
 from ..models import App, Database, DbGrant, DbUser
 from ..schemas import DatabaseCreate, DatabaseOut, DbUserCreate, DbUserSecret, GrantIn, GrantsUpdate
 from ..services import locks, mysql_admin, naming, pg_admin
+from ..services.errors import ResourceExists
 
 router = APIRouter(prefix="/apps/{name}")
 
@@ -126,6 +127,8 @@ async def add_database(
                     pass
             await session.rollback()
             await audit.record(session, actor, "database.create", db, ok=False, error=str(e), app=app_name)
+            if isinstance(e, ResourceExists):
+                raise HTTPException(409, str(e)) from e
             raise HTTPException(500, f"데이터베이스 생성 실패 (정리함): {e}") from e
         await audit.record(session, actor, "database.create", db, app=app.name, engine=app.db_engine)
     return DatabaseOut(name=db, created_at=database.created_at, bytes=None, primary=False)
@@ -175,6 +178,8 @@ async def add_user(
                 pass
             await session.rollback()
             await audit.record(session, actor, "dbuser.create", user, ok=False, error=str(e), app=app_name)
+            if isinstance(e, ResourceExists):
+                raise HTTPException(409, str(e)) from e
             raise HTTPException(500, f"계정 생성 실패 (정리함): {e}") from e
         await audit.record(session, actor, "dbuser.create", user, app=app.name, grants=wanted)
     return DbUserSecret(username=user, env=_env(app, user, pw, list(wanted)))

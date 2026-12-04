@@ -6,12 +6,14 @@ aiomysql 의 connect_timeout 은 TCP 연결에만 걸리고 핸드셰이크·쿼
 
 import asyncio
 import functools
+import logging
 import secrets
 from contextlib import asynccontextmanager
 
 import aiomysql
 
 from ..config import get_settings
+from .errors import ResourceExists
 from .limits import bounded
 from .naming import mysql_host, mysql_ident, new_password
 
@@ -75,13 +77,49 @@ async def _database_sizes() -> dict[str, int]:
     return {schema: int(size) for schema, size in rows}
 
 
+log = logging.getLogger(__name__)
+
+
+async def _ensure_absent(cur, user: str | None = None, db: str | None = None) -> None:
+    """실제 서버에 같은 DB·유저(어느 host 든)가 있으면 ResourceExists."""
+    if db:
+        await cur.execute("SELECT 1 FROM information_schema.schemata WHERE schema_name = %s", (db,))
+        if await cur.fetchone():
+            raise ResourceExists(f"MySQL 데이터베이스 {db} 이(가) 이미 있어요")
+    if user:
+        await cur.execute("SELECT 1 FROM mysql.user WHERE user = %s", (user,))
+        if await cur.fetchone():
+            raise ResourceExists(f"MySQL 유저 {user} 이(가) 이미 있어요")
+
+
 @_limited
 async def create_app_db(db: str, user: str, password: str, host_pattern: str) -> None:
+    """앱 DB + 소유 유저. 중간에 실패하면 이 함수가 만든 것만 지우고 예외를 다시 던진다."""
     host = mysql_host(host_pattern)
+    mysql_ident(user)
     async with connect() as c, c.cursor() as cur:
+        await _ensure_absent(cur, user=user, db=db)
         await cur.execute(f"CREATE DATABASE {mysql_ident(db)} {_DB_OPTIONS}")
-        await cur.execute(f"CREATE USER '{user}'@'{host}' IDENTIFIED BY '{password}'")
-        await cur.execute(f"GRANT ALL PRIVILEGES ON {mysql_ident(db)}.* TO '{user}'@'{host}'")
+        user_created = False
+        try:
+            await cur.execute(f"CREATE USER '{user}'@'{host}' IDENTIFIED BY '{password}'")
+            user_created = True
+            await cur.execute(f"GRANT ALL PRIVILEGES ON {mysql_ident(db)}.* TO '{user}'@'{host}'")
+        except BaseException as e:
+            steps = [(f"mysql user {user}", f"DROP USER IF EXISTS '{user}'@'{host}'")] if user_created else []
+            steps.append((f"mysql database {db}", f"DROP DATABASE IF EXISTS {mysql_ident(db)}"))
+            left = []
+            for label, sql in steps:
+                try:
+                    await cur.execute(sql)
+                except Exception:  # noqa: BLE001
+                    log.exception("cleanup: %s", label)
+                    left.append(label)
+            try:
+                e.leftover = [*getattr(e, "leftover", []), *left]  # type: ignore[attr-defined]
+            except AttributeError:
+                pass
+            raise
 
 
 @_limited
@@ -143,10 +181,11 @@ async def objects_defined_by(db: str, user: str) -> list[str]:
 
 @_limited
 async def create_owned_database(db: str, owner: str, host_pattern: str) -> None:
-    """앱 소유자 계정이 전체 권한을 갖는 DB 추가 (이미 있으면 실패)."""
+    """앱 소유자 계정이 전체 권한을 갖는 DB 추가 (서버에 이미 있으면 ResourceExists)."""
     host = mysql_host(host_pattern)
     mysql_ident(owner)
     async with connect() as c, c.cursor() as cur:
+        await _ensure_absent(cur, db=db)
         await cur.execute(f"CREATE DATABASE {mysql_ident(db)} {_DB_OPTIONS}")
         await cur.execute(f"GRANT ALL PRIVILEGES ON {mysql_ident(db)}.* TO '{owner}'@'{host}'")
 
@@ -155,6 +194,7 @@ async def create_owned_database(db: str, owner: str, host_pattern: str) -> None:
 async def create_login(user: str, password: str, host_pattern: str) -> None:
     mysql_ident(user)
     async with connect() as c, c.cursor() as cur:
+        await _ensure_absent(cur, user=user)
         await cur.execute(f"CREATE USER '{user}'@'{mysql_host(host_pattern)}' IDENTIFIED BY '{password}'")
 
 

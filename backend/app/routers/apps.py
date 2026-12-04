@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -23,6 +24,19 @@ from ..services.errors import ResourceExists
 from ..services.limits import gather_limited, measure
 
 router = APIRouter(prefix="/apps")
+log = logging.getLogger(__name__)
+
+
+def _failure_detail(msg: str, rolled_back: list[str], leftover: list[str]) -> str:
+    """실패 응답: 무엇을 정리했고 무엇이 남았는지 정확히 (예전엔 남은 게 있어도 'rolled back' 이라고만 했다)."""
+    parts = [msg]
+    if rolled_back:
+        parts.append("만들었던 것은 정리했어요: " + ", ".join(rolled_back))
+    if leftover:
+        parts.append("정리하지 못해 남아 있을 수 있어요 (직접 확인 필요): " + ", ".join(leftover))
+    elif not rolled_back:
+        parts.append("만든 리소스는 없어요")
+    return ". ".join(parts)
 
 
 async def bucket_out(b: Bucket, deadline: float | None = None) -> BucketOut:
@@ -126,7 +140,12 @@ async def get_app(name: str, session: AsyncSession = Depends(get_session)):
 async def create_app(
     body: AppCreate, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)
 ):
-    name = naming.validate_name(body.name)
+    try:  # 형식은 스키마가 이미 검사. 여기선 예약어(console, postgres, xn-- …)·S3 금지 버킷 이름
+        name = naming.check_new_app_name(body.name)
+        for b in body.buckets:
+            naming.bucket_name(name, b.suffix)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
     suffixes = [b.suffix for b in body.buckets]
     if len(set(suffixes)) != len(suffixes):
         raise HTTPException(422, "버킷 이름이 겹쳐요")
@@ -143,7 +162,7 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
         raise HTTPException(409, f"같은 이름의 데이터베이스({naming.db_name(name)})가 이미 있어요")
 
     created: list[str] = []
-    undo: list = []  # 실패 시 역순 실행할 정리 작업
+    undo: list[tuple[str, object]] = []  # 실패 시 역순 실행할 (리소스 이름, 정리 작업)
     env: dict[str, str] = {}
     notes: list[str] = []
     app = App(name=name, db_engine=body.db_engine)
@@ -153,12 +172,13 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
             db, user, pw = naming.db_name(name), naming.db_name(name), naming.new_password()
             if body.db_engine == "postgres":
                 await pg_admin.create_app_db(db, user, pw)
-                undo.append(lambda: pg_admin.drop_app_db(db, user))
+                undo.append((f"postgres database {db} + role {user}", lambda: pg_admin.drop_app_db(db, user)))
                 env["DATABASE_URL"] = f"postgres://{user}:{pw}@{s.public_host}:{s.pg_port}/{db}"
                 owner = DbUser(username=user, host_pattern=None, role="owner")
             else:
                 await mysql_admin.create_app_db(db, user, pw, s.app_host_pattern)
-                undo.append(lambda: mysql_admin.drop_app_db(db, user, s.app_host_pattern))
+                undo.append((f"mysql database {db} + user {user}",
+                             lambda: mysql_admin.drop_app_db(db, user, s.app_host_pattern)))
                 env |= {"DB_HOST": s.public_host, "DB_PORT": str(s.mysql_port), "DB_NAME": db,
                         "DB_USER": user, "DB_PASSWORD": pw}
                 owner = DbUser(username=user, host_pattern=s.app_host_pattern, role="owner")
@@ -172,7 +192,7 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
         for spec in body.buckets:
             bucket = naming.bucket_name(name, spec.suffix)
             await run_in_threadpool(s3_admin.create_bucket, bucket, spec.versioning)
-            undo.append(lambda bucket=bucket: run_in_threadpool(s3_admin.delete_bucket, bucket))
+            undo.append((f"bucket {bucket}", lambda bucket=bucket: run_in_threadpool(s3_admin.delete_bucket, bucket)))
             if spec.access == "public":
                 await run_in_threadpool(s3_admin.set_public_read, bucket, True)
             app.buckets.append(Bucket(name=bucket, access=spec.access, versioning=spec.versioning))
@@ -190,7 +210,8 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
             if body.issue_bucket_key:
                 buckets = [b.name for b in app.buckets]
                 key_id, secret = await run_in_threadpool(s3_admin.issue_bucket_key, buckets, f"{name}-app", "rw")
-                undo.append(lambda key_id=key_id: run_in_threadpool(s3_admin.revoke_key, key_id))
+                undo.append((f"access key {key_id}",
+                             lambda key_id=key_id: run_in_threadpool(s3_admin.revoke_key, key_id)))
                 env |= {"S3_ACCESS_KEY_ID": key_id, "S3_SECRET_ACCESS_KEY": secret}
                 app.access_keys.append(AccessKey(access_key_id=key_id, name=f"{name}-app", permission="rw"))
                 created.append(f"access key {key_id} (rw)")
@@ -202,18 +223,24 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
         await session.commit()
     except Exception as e:
         # 외부 리소스 정리는 rollback 전에 (rollback 하면 프로비저닝 잠금(advisory xact lock)이 풀린다)
-        for fn in reversed(undo):
+        rolled_back, leftover = [], list(getattr(e, "leftover", []))  # 서비스 함수가 스스로 못 지운 것
+        for label, fn in reversed(undo):
             try:
                 await fn()
-            except Exception:
-                pass
+                rolled_back.append(label)
+            except Exception:  # noqa: BLE001
+                log.exception("app.create undo failed: %s", label)
+                leftover.append(label)
         await session.rollback()
-        await audit.record(session, actor, "app.create", name, ok=False, error=str(e), rolled_back=created)
+        await audit.record(session, actor, "app.create", name, ok=False, error=str(e),
+                           rolled_back=rolled_back, leftover=leftover)
         if isinstance(e, ResourceExists):
-            raise HTTPException(409, str(e)) from e
-        if isinstance(e, IntegrityError):  # 다른 경로(DB·버킷 추가)와 이름이 겹침
-            raise HTTPException(409, "같은 이름의 리소스가 이미 장부에 있어요") from e
-        raise HTTPException(500, f"provisioning failed and was rolled back: {e}") from e
+            status, msg = 409, str(e)
+        elif isinstance(e, IntegrityError):  # 다른 경로(DB·버킷 추가)와 이름이 겹침
+            status, msg = 409, "같은 이름의 리소스가 이미 장부에 있어요"
+        else:
+            status, msg = 500, f"앱 등록 실패: {e}"
+        raise HTTPException(status, _failure_detail(msg, rolled_back, leftover)) from e
 
     await audit.record(session, actor, "app.create", name, created=created)
     return AppCreated(name=name, created=created, credentials=Credentials(env=env, notes=notes))

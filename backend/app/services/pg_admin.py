@@ -1,6 +1,7 @@
 """관리 대상 Postgres 조작. 콘솔 메타데이터 DB와는 별개 커넥션(슈퍼유저)."""
 
 import asyncio
+import logging
 import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -8,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import asyncpg
 
 from ..config import get_settings
+from .errors import ResourceExists
 from .limits import bounded
 from .naming import new_password, pg_ident, pg_scram_verifier
 
@@ -56,12 +58,53 @@ async def database_sizes() -> dict[str, int]:
 # 비밀번호는 평문 대신 SCRAM verifier 로 넘긴다 (naming.pg_scram_verifier — 서버 로그에 평문이 남지 않게)
 
 
+log = logging.getLogger(__name__)
+
+
+async def _ensure_absent(c, role: str | None = None, db: str | None = None) -> None:
+    """실제 서버에 같은 역할·DB 가 있으면 ResourceExists (콘솔 장부에 없어도). 남의 것을 건드리지 않게 먼저 확인한다."""
+    if role and await c.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role):
+        raise ResourceExists(f"Postgres 역할 {role} 이(가) 이미 있어요")
+    if db and await c.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", db):
+        raise ResourceExists(f"Postgres 데이터베이스 {db} 이(가) 이미 있어요")
+
+
+def _leftover(e: BaseException, items: list[str]) -> None:
+    """정리하지 못한 리소스를 예외에 붙인다 → 라우터가 응답·감사 로그에 '남은 리소스'로 표시."""
+    try:
+        e.leftover = [*getattr(e, "leftover", []), *items]  # type: ignore[attr-defined]
+    except AttributeError:
+        pass
+
+
 async def create_app_db(db: str, user: str, password: str) -> None:
-    # CREATE DATABASE 는 트랜잭션 안에서 못 돌린다 → 문장 단위 실행
+    """앱 소유자 역할 + DB. 중간에 실패하면 이 함수가 만든 것만 지우고 예외를 다시 던진다
+    (예전엔 CREATE ROLE 성공 → CREATE DATABASE 실패 시 LOGIN 역할이 남았다).
+    CREATE DATABASE 는 트랜잭션 안에서 못 돌린다 → 문장 단위 실행."""
+    u, d = pg_ident(user), pg_ident(db)
     async with connect() as c:
-        await c.execute(f"CREATE ROLE {pg_ident(user)} LOGIN PASSWORD '{pg_scram_verifier(password)}'")
-        await c.execute(f"CREATE DATABASE {pg_ident(db)} OWNER {pg_ident(user)}")
-        await c.execute(f"REVOKE ALL ON DATABASE {pg_ident(db)} FROM PUBLIC")
+        await _ensure_absent(c, role=user, db=db)
+        await c.execute(f"CREATE ROLE {u} LOGIN PASSWORD '{pg_scram_verifier(password)}'")
+        db_created = False
+        try:
+            await c.execute(f"CREATE DATABASE {d} OWNER {u}")
+            db_created = True
+            await c.execute(f"REVOKE ALL ON DATABASE {d} FROM PUBLIC")
+        except BaseException as e:
+            left = []
+            try:
+                if db_created:
+                    await c.execute(f"DROP DATABASE IF EXISTS {d} WITH (FORCE)")
+            except Exception:  # noqa: BLE001
+                log.exception("cleanup: drop database %s", db)
+                left.append(f"postgres database {db}")
+            try:
+                await c.execute(f"DROP ROLE IF EXISTS {u}")
+            except Exception:  # noqa: BLE001
+                log.exception("cleanup: drop role %s", user)
+                left.append(f"postgres role {user}")
+            _leftover(e, left)
+            raise
 
 
 async def drop_app_db(db: str, user: str) -> None:
@@ -145,14 +188,16 @@ async def swap_database(new: str, target: str) -> None:
 
 
 async def create_owned_database(db: str, owner: str) -> None:
-    """앱 소유자 계정이 소유하는 DB 추가 (이미 있으면 실패)."""
+    """앱 소유자 계정이 소유하는 DB 추가 (서버에 이미 있으면 ResourceExists)."""
     async with connect() as c:
+        await _ensure_absent(c, db=db)
         await c.execute(f"CREATE DATABASE {pg_ident(db)} OWNER {pg_ident(owner)}")
         await c.execute(f"REVOKE ALL ON DATABASE {pg_ident(db)} FROM PUBLIC")
 
 
 async def create_login(user: str, password: str) -> None:
     async with connect() as c:
+        await _ensure_absent(c, role=user)
         await c.execute(f"CREATE ROLE {pg_ident(user)} LOGIN PASSWORD '{pg_scram_verifier(password)}'")
 
 
