@@ -39,7 +39,14 @@ def _limited(fn):
 
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
-        return await bounded(fn(*args, **kwargs), get_settings().admin_command_timeout)
+        try:
+            return await bounded(fn(*args, **kwargs), get_settings().admin_command_timeout)
+        except TimeoutError as e:
+            # 취소된 함수가 정리하다 남긴 리소스 목록(CancelledError.leftover)을 바깥 TimeoutError 로 옮긴다
+            left = getattr(e.__cause__, "leftover", None) or getattr(e.__context__, "leftover", None)
+            if left:
+                e.leftover = [*getattr(e, "leftover", []), *left]  # type: ignore[attr-defined]
+            raise
 
     return wrapper
 
@@ -111,7 +118,9 @@ async def create_app_db(db: str, user: str, password: str, host_pattern: str) ->
             left = []
             for label, sql in steps:
                 try:
-                    await cur.execute(sql)
+                    # 정리에도 짧은 시간 제한: @_limited 가 시간 초과로 취소하면 이 블록이 돌고, wait_for 는 이 블록이
+                    # 끝날 때까지 기다린다. MySQL 이 멈춘 채면 프로비저닝 잠금을 쥔 채 무기한 대기했다 (N6)
+                    await asyncio.wait_for(cur.execute(sql), get_settings().external_timeout)
                 except Exception:  # noqa: BLE001
                     log.exception("cleanup: %s", label)
                     left.append(label)

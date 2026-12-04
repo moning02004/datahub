@@ -178,3 +178,42 @@ def test_add_database_and_user_conflict_409(acc_client, monkeypatch):  # noqa: F
     r = acc_client.post("/apps/blog/db-users", json={"suffix": "ro", "grants": [{"database": "blog", "role": "readonly"}]})
     assert r.status_code == 409
     assert not [c for c in acc_client.calls if c[0] == "pg.drop_login"]  # 만들지 않은 계정을 지우지 않는다
+
+
+def test_mysql_cleanup_is_time_limited_when_server_hangs(monkeypatch):
+    """N6: 관리 작업이 시간 초과로 취소된 뒤 정리(DROP)도 멈춘 서버에 걸리면, 무기한이 아니라 짧게 포기하고 남은 것을 표시한다."""
+    from app.config import get_settings
+    s = get_settings()
+    monkeypatch.setattr(s, "admin_command_timeout", 0.3)
+    monkeypatch.setattr(s, "external_timeout", 0.2)
+
+    class Cur:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def execute(self, q, args=None):
+            if q.startswith(("GRANT", "DROP")):
+                await asyncio.sleep(3600)  # 서버가 멈춤
+
+        async def fetchone(self):
+            return None
+
+    class Conn:
+        def cursor(self):
+            return Cur()
+
+    @asynccontextmanager
+    async def connect():
+        yield Conn()
+
+    monkeypatch.setattr(mysql_admin, "connect", connect)
+
+    import time
+    t = time.monotonic()
+    with pytest.raises(TimeoutError) as ei:
+        asyncio.run(mysql_admin.create_app_db("ghost", "ghost", naming.new_password(), "10.0.0.%"))
+    assert time.monotonic() - t < 2  # 0.3초 + 정리 0.2초 × 2 (전에는 무기한)
+    assert ei.value.leftover == ["mysql user ghost", "mysql database ghost"]
