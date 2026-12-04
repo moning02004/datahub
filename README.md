@@ -34,7 +34,14 @@ docker compose pull && docker compose up -d
 되돌리기는 `CONSOLE_TAG` 를 이전 태그로 바꾸고 같은 명령. VM 에서 직접 빌드하려면 `docker compose up -d --build`
 (로컬 빌드가 같은 이미지 이름을 덮으므로, 다시 받아 쓰려면 `docker compose pull`).
 
-콘솔: `http://127.0.0.1:3000` (리버스 프록시 + SSO 뒤에 두고 사용)
+콘솔: `http://<WEB_BIND_IP>:3000` (리버스 프록시 + SSO 뒤에 두고 사용)
+
+### 리버스 프록시 (nginx proxy manager)
+
+- `.env`: `WEB_BIND_IP=<data VM IP>` (기본 `127.0.0.1` 은 VM 밖·프록시 컨테이너에서 닿지 않는다), HTTPS 로 받으면 `COOKIE_SECURE=true`
+- Proxy Host: Forward `http` · `<data VM IP>` · `3000`. SSL 탭에서 인증서 + Force SSL
+- Advanced 탭: 덤프·파일 업로드가 커서 `client_max_body_size 0;` `proxy_request_buffering off;` `proxy_read_timeout 3600s;`
+- 3000 포트는 방화벽으로 프록시 주소만 허용
 
 ## 권한 최소화 (기존 배포 이전)
 

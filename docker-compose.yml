@@ -153,5 +153,7 @@ services:
     environment:
       API_INTERNAL_URL: http://api:8000
     ports:
-      - "127.0.0.1:3000:3000"   # 리버스 프록시 + SSO 뒤에서만 노출
+      # 리버스 프록시(nginx proxy manager 등)가 붙을 주소. 기본은 VM 안에서만.
+      # 프록시가 다른 호스트이거나 컨테이너면 .env 의 WEB_BIND_IP=<data VM IP> (0.0.0.0 은 쓰지 말 것)
+      - "${WEB_BIND_IP:-127.0.0.1}:3000:3000"
     depends_on: [api]
