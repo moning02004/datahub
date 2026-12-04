@@ -196,3 +196,27 @@ def test_meta_db_unavailable_returns_503(exc):
     finally:
         mp.undo()
         app.dependency_overrides.pop(dbmod.get_session, None)
+
+
+# ------------------------------------------------------------------ N4 버킷 측정 전체 마감
+
+def test_bucket_measurements_share_one_deadline(monkeypatch):
+    """RustFS 가 멈춰도 버킷 수와 상관없이 EXTERNAL_TIMEOUT 하나 안에 끝난다 (전: ⌈버킷 수/8⌉ × 시간 제한)."""
+    import threading
+
+    from app.models import Bucket
+    from app.services import s3_admin
+
+    monkeypatch.setattr(get_settings(), "external_timeout", 0.3)
+    release = threading.Event()
+    monkeypatch.setattr(s3_admin, "bucket_usage", lambda name, deadline=None: release.wait(5))
+    from datetime import UTC, datetime
+    buckets = [Bucket(name=f"b{i}", access="private", versioning=False, created_at=datetime.now(UTC)) for i in range(19)]
+    t = time.monotonic()
+    try:
+        out = asyncio.run(apps_router.buckets_out(buckets))
+    finally:
+        release.set()
+    elapsed = time.monotonic() - t
+    assert all(o.bytes is None for o in out) and len(out) == 19
+    assert elapsed < 0.6, elapsed  # 전에는 3 × 0.3 = 0.9초+

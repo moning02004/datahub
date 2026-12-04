@@ -44,7 +44,7 @@ async def buckets(session: AsyncSession = Depends(get_session)):
         names = list(known)
     deadline = time.monotonic() + get_settings().external_timeout
     usages = await gather_limited(
-        measure(run_in_threadpool(s3_admin.bucket_usage, n, deadline), f"bucket {n}") for n in names
+        measure(run_in_threadpool(s3_admin.bucket_usage, n, deadline), f"bucket {n}", deadline=deadline) for n in names
     )
     out = []
     for n, usage in zip(names, usages, strict=True):

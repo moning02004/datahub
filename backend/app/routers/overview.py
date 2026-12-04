@@ -24,7 +24,7 @@ async def _buckets_usage() -> tuple[int | None, int | None]:
         return None, None
     deadline = time.monotonic() + get_settings().external_timeout
     sizes = await gather_limited(
-        measure(run_in_threadpool(s3_admin.bucket_usage, b, deadline), f"bucket {b}") for b in names
+        measure(run_in_threadpool(s3_admin.bucket_usage, b, deadline), f"bucket {b}", deadline=deadline) for b in names
     )
     if any(x is None for x in sizes):
         return None, len(names)
