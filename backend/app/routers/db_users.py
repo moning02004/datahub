@@ -237,18 +237,22 @@ async def reset_password(
     app = await _app(session, name)
     u = _user(app, username)
     pw = naming.new_password()
-    try:
-        if app.db_engine == "postgres":
-            await pg_admin.set_password(u.username, pw)
-        else:
-            await mysql_admin.set_password(u.username, _host(app, u), pw)
-    except Exception as e:
-        await audit.record(session, actor, "dbuser.reset_password", u.username, ok=False, error=str(e))
-        raise HTTPException(500, "비밀번호 재발급 실패 (원인은 감사 로그에 있어요)") from e
-    await audit.record(session, actor, "dbuser.reset_password", u.username, app=app.name)
+    # 응답(새 비밀번호)은 바꾸기 전에 만들어 둔다: 뒤의 audit.record 가 실패하면 rollback 으로 ORM 객체가 만료되어
+    # lazy load 가 500 을 내고, 이미 바뀐 비밀번호를 영영 못 보게 된다
+    app_name, engine, user, host = app.name, app.db_engine, u.username, _host(app, u)
     order = [d.name for d in app.databases]
     dbs = sorted((g.database.name for g in u.grants), key=order.index)
-    return DbUserSecret(username=u.username, env=_env(app.db_engine, app.name, u.username, pw, dbs))
+    out = DbUserSecret(username=user, env=_env(engine, app_name, user, pw, dbs))
+    try:
+        if engine == "postgres":
+            await pg_admin.set_password(user, pw)
+        else:
+            await mysql_admin.set_password(user, host, pw)
+    except Exception as e:
+        await audit.record(session, actor, "dbuser.reset_password", user, ok=False, error=str(e))
+        raise HTTPException(500, "비밀번호 재발급 실패 (원인은 감사 로그에 있어요)") from e
+    await audit.record(session, actor, "dbuser.reset_password", user, app=app_name)
+    return out
 
 
 @router.delete("/db-users/{username}", status_code=204)

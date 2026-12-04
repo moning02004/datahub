@@ -141,6 +141,20 @@ def test_add_user_commit_failure_cleans_up(pg):
     assert not asyncio.run(_exists("SELECT 1 FROM pg_roles WHERE rolname = $1", "audok_x"))
 
 
+def test_reset_password_keeps_new_password_when_audit_fails(pg):
+    r = pg.post(f"/apps/{APP}/db-users/audok/reset-password")
+    assert r.status_code == 200, r.text
+    env = r.json()["env"]
+    assert env["DATABASE_URL"].endswith("/audok")
+    pw = env["DATABASE_URL"].split("://audok:", 1)[1].split("@", 1)[0]
+
+    async def login():
+        c = await asyncpg.connect(host=HOST, port=PORT, user="audok", password=pw, database="audok")
+        await c.close()
+
+    asyncio.run(login())  # 응답의 비밀번호가 실제로 바뀐 비밀번호다
+
+
 def test_set_grants_and_delete_user_survive_audit_failure(pg):
     # 감사 실패 시에도 ORM 만료 때문에 500 이 나지 않아야 한다 (성공한 변경을 실패로 보이지 않게)
     async def mk():
