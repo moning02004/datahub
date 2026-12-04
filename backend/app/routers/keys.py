@@ -39,9 +39,11 @@ async def issue_key(
         key_id, secret = await run_in_threadpool(s3_admin.issue_bucket_key, buckets, key_name, body.permission)
     except Exception as e:
         await audit.record(session, actor, "key.issue", key_name, ok=False, error=str(e), buckets=buckets)
-        raise HTTPException(500, f"키 발급 실패: {e}") from e
+        raise HTTPException(500, "키 발급 실패 (원인은 감사 로그에 있어요)") from e
     try:
         session.add(AccessKey(app_id=app.id, access_key_id=key_id, name=key_name, permission=body.permission))
+        audit.add(session, actor, "key.issue", key_name, access_key_id=key_id, permission=body.permission,
+                  buckets=buckets)
         await session.commit()
     except Exception as e:
         await session.rollback()
@@ -50,9 +52,7 @@ async def issue_key(
         except Exception:
             pass
         await audit.record(session, actor, "key.issue", key_name, ok=False, error=str(e))
-        raise HTTPException(500, f"키 저장 실패 (회수함): {e}") from e
-    await audit.record(session, actor, "key.issue", key_name, access_key_id=key_id, permission=body.permission,
-                       buckets=buckets)
+        raise HTTPException(500, "키 저장 실패 (회수함, 원인은 감사 로그에 있어요)") from e
     s = get_settings()
     env = {"S3_ENDPOINT": s.s3_public_url, "S3_REGION": s.s3_region,
            "S3_ACCESS_KEY_ID": key_id, "S3_SECRET_ACCESS_KEY": secret}
@@ -68,13 +68,13 @@ async def revoke(
     )
     if not k:
         raise HTTPException(404, "이 앱의 키가 아니에요")
+    key_name = k.name  # commit 실패 뒤엔 ORM 속성 접근이 PendingRollbackError → try 전에 꺼낸다
     try:
         await run_in_threadpool(s3_admin.revoke_key, k.access_key_id)
         await session.delete(k)
         await session.commit()
     except Exception as e:
-        key_name = k.name  # rollback 하면 ORM 객체가 만료되므로 먼저 꺼낸다
         await session.rollback()
         await audit.record(session, actor, "key.revoke", key_name, ok=False, error=str(e))
-        raise HTTPException(500, f"키 회수 실패: {e}") from e
-    await audit.record(session, actor, "key.revoke", k.name, access_key_id=access_key_id)
+        raise HTTPException(500, "키 회수 실패 (원인은 감사 로그에 있어요)") from e
+    await audit.record(session, actor, "key.revoke", key_name, access_key_id=access_key_id)

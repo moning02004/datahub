@@ -4,7 +4,7 @@ import { IconChevron, IconGlobe, IconLock } from "@/components/Icons";
 import ObjectBrowser from "@/components/ObjectBrowser";
 import { ApiError } from "@/lib/api";
 import { api } from "@/lib/server-api";
-import { bytes } from "@/lib/format";
+import { measured } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -42,7 +42,7 @@ export default async function BucketBrowserPage({ params, searchParams }: {
               <span className={`badge ${pub ? "badge-warn" : ""}`}>{pub ? <IconGlobe size={12} /> : <IconLock size={12} />}{pub ? "공개 읽기" : "비공개"}</span>
               {bucket.versioning && <span className="badge">버저닝</span>}
             </div>
-            <p>파일 {bucket.objects?.toLocaleString() ?? "—"}개 · {bytes(bucket.bytes)}{pub && bucket.public_url ? <> · 공개 주소 <span className="mono">{bucket.public_url}/…</span></> : null}</p>
+            <p>파일 {bucket.objects?.toLocaleString() ?? "—"}개 · {measured(bucket.bytes)}{pub && bucket.public_url ? <> · 공개 주소 <span className="mono">{bucket.public_url}/…</span></> : null}</p>
           </div>
         </div>
       </div>

@@ -3,14 +3,15 @@ export type Engine = "postgres" | "mysql";
 
 export interface DiskUsage { total_bytes: number; used_bytes: number; free_bytes: number }
 
+/** 크기·개수가 null = 측정 불가 (서비스 중단·시간 초과) */
 export interface Overview {
   disk: DiskUsage | null;
-  db_postgres_bytes: number;
-  db_mysql_bytes: number;
-  buckets_bytes: number;
-  bucket_count: number;
-  volumes_bytes: number;
-  backups_bytes: number;
+  db_postgres_bytes: number | null;
+  db_mysql_bytes: number | null;
+  buckets_bytes: number | null;
+  bucket_count: number | null;
+  volumes_bytes: number | null;
+  backups_bytes: number | null;
   services: Record<string, boolean>;
 }
 

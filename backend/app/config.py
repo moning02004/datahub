@@ -1,4 +1,5 @@
 from functools import lru_cache
+from urllib.parse import quote
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -8,8 +9,15 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    # 콘솔 자체 메타데이터 DB (관리 대상 Postgres 안의 별도 DB 'console')
-    console_database_url: str = "postgresql+asyncpg://admin:admin@postgres:5432/console"
+    # 콘솔 자체 메타데이터 DB (관리 대상 Postgres 안의 별도 DB 'console'). 실제 접속 주소는 console_url.
+    # - CONSOLE_DB_PASSWORD 가 있으면 슈퍼유저가 아닌 전용 역할(CONSOLE_DB_USER, console DB 소유자)로 접속.
+    #   역할·소유권은 api 기동 때 슈퍼유저 연결로 맞춘다 (main.ensure_console_database)
+    # - 없으면 예전처럼 PG 슈퍼유저로 접속 (기존 배포 호환, 기동 때 경고)
+    # - CONSOLE_DATABASE_URL 을 주면 그대로 쓴다 (테스트·로컬 개발)
+    console_database_url: str | None = None
+    console_db_user: str = "console_app"
+    console_db_password: str = ""
+    console_db_name: str = "console"
 
     # 관리 대상 Postgres (슈퍼유저)
     pg_host: str = "postgres"
@@ -45,10 +53,27 @@ class Settings(BaseSettings):
     session_hours: int = 12
     cookie_secure: bool = False  # HTTPS 리버스 프록시 뒤면 true
 
+    # 외부 서비스 시간 제한(초). 화면 조회(크기·사용량·상태)는 EXTERNAL_TIMEOUT 안에 끝나지 않으면 "측정 불가".
+    # 관리 작업(DDL·권한 변경)은 ADMIN_COMMAND_TIMEOUT (CREATE DATABASE 등은 조금 걸릴 수 있다)
+    external_timeout: float = 5.0
+    admin_command_timeout: float = 60.0
+    # 콘솔 메타DB: 접속(+풀에서 연결 얻기)·쿼리 하나 시간 제한. Postgres 가 멈추면 이 안에 503 (main.meta_db_unavailable)
+    console_db_timeout: float = 5.0
+    console_db_command_timeout: float = 10.0
+
     # 덤프 업로드 복원: 최대 크기, 업로드를 잠시 담아 둘 폴더 (비우면 시스템 임시 폴더)
     restore_max_bytes: int = 10 * 1024**3
     restore_tmp_dir: str | None = None
 
+
+    @property
+    def console_url(self) -> str:
+        if self.console_database_url:
+            return self.console_database_url
+        user, pw = ((self.console_db_user, self.console_db_password) if self.console_db_password
+                    else (self.pg_superuser, self.pg_superpass))
+        return (f"postgresql+asyncpg://{quote(user, safe='')}:{quote(pw, safe='')}"
+                f"@{self.pg_host}:{self.pg_port}/{self.console_db_name}")
 
     @property
     def s3_public_url(self) -> str:

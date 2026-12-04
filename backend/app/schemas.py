@@ -139,13 +139,15 @@ class DiskUsage(BaseModel):
 
 
 class Overview(BaseModel):
+    """크기·개수가 None 이면 "측정 불가" (서비스 중단·시간 초과). 0 과 구분한다."""
+
     disk: DiskUsage | None
-    db_postgres_bytes: int
-    db_mysql_bytes: int
-    buckets_bytes: int
-    bucket_count: int
-    volumes_bytes: int
-    backups_bytes: int
+    db_postgres_bytes: int | None
+    db_mysql_bytes: int | None
+    buckets_bytes: int | None
+    bucket_count: int | None
+    volumes_bytes: int | None
+    backups_bytes: int | None
     services: dict[str, bool]
 
 

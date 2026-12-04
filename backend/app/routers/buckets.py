@@ -22,7 +22,8 @@ from ..db import get_session
 from ..deps import current_actor
 from ..models import App, Bucket
 from ..schemas import BrowseOut, BucketCreate, BucketOut, ObjectOut, PresignOut, PresignRequest
-from ..services import naming, s3_admin
+from ..services import locks, naming, s3_admin
+from ..services.errors import ResourceExists
 from .apps import bucket_out
 
 router = APIRouter(prefix="/apps/{name}/buckets")
@@ -47,30 +48,35 @@ async def _bucket(session: AsyncSession, name: str, bucket: str) -> Bucket:
 async def add_bucket(
     name: str, body: BucketCreate, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)
 ):
-    app = await _app(session, name)
-    bucket = naming.bucket_name(app.name, body.suffix)
-    if await session.scalar(select(Bucket).where(Bucket.name == bucket)):
-        raise HTTPException(409, "이미 있는 버킷이에요")
-    created = False
-    try:
-        await run_in_threadpool(s3_admin.create_bucket, bucket, body.versioning)
-        created = True
-        if body.access == "public":
-            await run_in_threadpool(s3_admin.set_public_read, bucket, True)
-        b = Bucket(app_id=app.id, name=bucket, access=body.access, versioning=body.versioning)
-        session.add(b)
-        await session.commit()
-    except Exception as e:
-        app_name = app.name  # rollback 하면 ORM 객체가 만료되므로 먼저 꺼낸다
-        await session.rollback()
-        if created:
-            try:
-                await run_in_threadpool(s3_admin.delete_bucket, bucket)
-            except Exception:
-                pass
-        await audit.record(session, actor, "bucket.create", bucket, ok=False, error=str(e), app=app_name)
-        raise HTTPException(500, f"버킷 생성 실패 (정리함): {e}") from e
-    await audit.record(session, actor, "bucket.create", bucket, app=app.name, access=body.access)
+    async with locks.provisioning(session):
+        app = await _app(session, name)
+        # commit 이 실패하면 세션이 rollback 대기 상태가 되어 ORM 속성 접근이 PendingRollbackError 를 낸다
+        # → except 에서 쓸 값은 try 전에 꺼내 둔다
+        app_id, app_name = app.id, app.name
+        bucket = naming.bucket_name(app_name, body.suffix)
+        if await session.scalar(select(Bucket).where(Bucket.name == bucket)):
+            raise HTTPException(409, "이미 있는 버킷이에요")
+        created = False
+        try:
+            await run_in_threadpool(s3_admin.create_bucket, bucket, body.versioning)
+            created = True
+            if body.access == "public":
+                await run_in_threadpool(s3_admin.set_public_read, bucket, True)
+            b = Bucket(app_id=app_id, name=bucket, access=body.access, versioning=body.versioning)
+            session.add(b)
+            audit.add(session, actor, "bucket.create", bucket, app=app_name, access=body.access)
+            await session.commit()
+        except Exception as e:
+            if created:  # rollback(잠금 해제) 전에 정리
+                try:
+                    await run_in_threadpool(s3_admin.delete_bucket, bucket)
+                except Exception:
+                    pass
+            await session.rollback()
+            await audit.record(session, actor, "bucket.create", bucket, ok=False, error=str(e), app=app_name)
+            if isinstance(e, ResourceExists):
+                raise HTTPException(409, str(e)) from e
+            raise HTTPException(500, "버킷 생성 실패 (정리함, 원인은 감사 로그에 있어요)") from e
     await session.refresh(b)
     return await bucket_out(b)
 
@@ -170,7 +176,7 @@ async def upload_object(
         raise
     except Exception as e:
         await audit.record(session, actor, "object.upload", f"{b.name}/{key}", ok=False, error=str(e))
-        raise HTTPException(500, f"업로드 실패: {e}") from e
+        raise HTTPException(500, "업로드 실패 (원인은 감사 로그에 있어요)") from e
     finally:
         try:
             os.unlink(path)
@@ -192,5 +198,5 @@ async def delete_object(
         await run_in_threadpool(s3_admin.delete_object, b.name, key)
     except Exception as e:
         await audit.record(session, actor, "object.delete", f"{b.name}/{key}", ok=False, error=str(e))
-        raise HTTPException(500, f"삭제 실패: {e}") from e
+        raise HTTPException(500, "삭제 실패 (원인은 감사 로그에 있어요)") from e
     await audit.record(session, actor, "object.delete", f"{b.name}/{key}", versioned=b.versioning)

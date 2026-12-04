@@ -1,7 +1,10 @@
-import os
+import asyncio
+import logging
+import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
@@ -16,52 +19,76 @@ from ..schemas import (
     DbGrantOut,
     DbUserOut,
 )
-from ..services import fs, mysql_admin, naming, pg_admin, s3_admin
+from ..services import fs, locks, mysql_admin, naming, pg_admin, s3_admin
+from ..services.errors import ResourceExists
+from ..services.limits import gather_limited, measure
 
 router = APIRouter(prefix="/apps")
+log = logging.getLogger(__name__)
 
 
-async def bucket_out(b: Bucket) -> BucketOut:
+def _is_unique_violation(e: IntegrityError) -> bool:
+    msg = str(e.orig).lower()
+    return "unique" in msg or "duplicate key" in msg
+
+
+def _failure_detail(msg: str, rolled_back: list[str], leftover: list[str]) -> str:
+    """실패 응답: 무엇을 정리했고 무엇이 남았는지 정확히 (예전엔 남은 게 있어도 'rolled back' 이라고만 했다)."""
+    parts = [msg]
+    if rolled_back:
+        parts.append("만들었던 것은 정리했어요: " + ", ".join(rolled_back))
+    if leftover:
+        parts.append("정리하지 못해 남아 있을 수 있어요 (직접 확인 필요): " + ", ".join(leftover))
+    elif not rolled_back:
+        parts.append("만든 리소스는 없어요")
+    return ". ".join(parts)
+
+
+async def bucket_out(b: Bucket, deadline: float | None = None) -> BucketOut:
+    """사용량을 시간 안에 못 재면 bytes/objects = None (측정 불가)."""
     o = BucketOut.model_validate(b, from_attributes=True)
     if b.access == "public":
         o.public_url = s3_admin.public_url(b.name)
-    try:
-        o.bytes, o.objects = await run_in_threadpool(s3_admin.bucket_usage, b.name)
-    except Exception:
-        pass
+    usage = await measure(run_in_threadpool(s3_admin.bucket_usage, b.name, deadline), f"bucket {b.name}",
+                          deadline=deadline)
+    if usage is not None:
+        o.bytes, o.objects = usage
     return o
 
 
-def _db_sizes(app: App, pg_sizes: dict, my_sizes: dict) -> dict[str, int | None]:
-    sizes = pg_sizes if app.db_engine == "postgres" else my_sizes
+async def buckets_out(buckets: list[Bucket]) -> list[BucketOut]:
+    deadline = time.monotonic() + get_settings().external_timeout
+    return await gather_limited(bucket_out(b, deadline) for b in buckets)
+
+
+def _db_sizes(app: App, pg_sizes: dict | None, my_sizes: dict | None) -> dict[str, int | None]:
+    sizes = (pg_sizes if app.db_engine == "postgres" else my_sizes) or {}
     return {d.name: sizes.get(d.name) for d in app.databases}
 
 
-async def _usage(app: App, pg_sizes: dict, my_sizes: dict, buckets: list[BucketOut]) -> AppUsage:
+async def _usage(app: App, pg_sizes: dict | None, my_sizes: dict | None, buckets: list[BucketOut]) -> AppUsage:
     u = AppUsage()
-    known = [v for v in _db_sizes(app, pg_sizes, my_sizes).values() if v is not None]
-    if known:
-        u.db_bytes = sum(known)
-    known = [b for b in buckets if b.bytes is not None]
-    if known:
-        u.bucket_bytes = sum(b.bytes for b in known)
-        u.bucket_objects = sum(b.objects or 0 for b in known)
+    # 하나라도 측정하지 못하면 합계도 None (일부만 더한 값은 실제보다 작아 보여 오해를 부른다)
+    sizes = list(_db_sizes(app, pg_sizes, my_sizes).values())
+    if sizes and None not in sizes:
+        u.db_bytes = sum(sizes)
+    if buckets and all(b.bytes is not None for b in buckets):
+        u.bucket_bytes = sum(b.bytes for b in buckets)
+        u.bucket_objects = sum(b.objects or 0 for b in buckets)
     if app.volume_path:
-        u.volume_bytes = await run_in_threadpool(fs.dir_size, app.volume_path)
+        u.volume_bytes = await measure(run_in_threadpool(fs.dir_size, app.volume_path), f"volume {app.volume_path}")
     return u
 
 
-async def _sizes() -> tuple[dict, dict]:
-    pg, my = {}, {}
-    try:
-        pg = await pg_admin.database_sizes()
-    except Exception:
-        pass
-    try:
-        my = await mysql_admin.database_sizes()
-    except Exception:
-        pass
-    return pg, my
+async def _sizes(engines: set[str | None]) -> tuple[dict | None, dict | None]:
+    """쓰는 엔진만 병렬 조회 (Postgres 앱만 보는데 멈춘 MySQL 을 기다리지 않게). 실패·시간 초과 = None."""
+    async def none():
+        return None
+
+    return tuple(await asyncio.gather(
+        measure(pg_admin.database_sizes(), "pg sizes") if "postgres" in engines else none(),
+        measure(mysql_admin.database_sizes(), "mysql sizes") if "mysql" in engines else none(),
+    ))
 
 
 @router.get("", response_model=list[AppOut])
@@ -69,10 +96,13 @@ async def list_apps(session: AsyncSession = Depends(get_session)):
     apps = (await session.scalars(
         select(App).order_by(App.name).options(selectinload(App.buckets), selectinload(App.databases))
     )).all()
-    pg, my = await _sizes()
+    (pg, my), all_buckets = await asyncio.gather(
+        _sizes({a.db_engine for a in apps}), buckets_out([b for a in apps for b in a.buckets])
+    )
+    by_name = {b.name: b for b in all_buckets}
     out = []
     for a in apps:
-        buckets = [await bucket_out(b) for b in a.buckets]
+        buckets = [by_name[b.name] for b in a.buckets]
         o = AppOut(name=a.name, db_engine=a.db_engine, buckets=buckets, volume_path=a.volume_path,
                    volume_quota_gb=a.volume_quota_gb, created_at=a.created_at)
         o.usage = await _usage(a, pg, my, buckets)
@@ -90,8 +120,7 @@ async def get_app(name: str, session: AsyncSession = Depends(get_session)):
     )
     if not app:
         raise HTTPException(404, "app not found")
-    pg, my = await _sizes()
-    buckets = [await bucket_out(b) for b in app.buckets]
+    (pg, my), buckets = await asyncio.gather(_sizes({app.db_engine}), buckets_out(app.buckets))
     d = AppDetail(name=app.name, db_engine=app.db_engine, buckets=buckets, volume_path=app.volume_path,
                   volume_quota_gb=app.volume_quota_gb, created_at=app.created_at)
     d.usage = await _usage(app, pg, my, buckets)
@@ -117,18 +146,29 @@ async def get_app(name: str, session: AsyncSession = Depends(get_session)):
 async def create_app(
     body: AppCreate, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)
 ):
+    try:  # 형식은 스키마가 이미 검사. 여기선 예약어(console, postgres, xn-- …)·S3 금지 버킷 이름
+        name = naming.check_new_app_name(body.name)
+        for b in body.buckets:
+            naming.bucket_name(name, b.suffix)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    suffixes = [b.suffix for b in body.buckets]
+    if len(set(suffixes)) != len(suffixes):
+        raise HTTPException(422, "버킷 이름이 겹쳐요")
+    # 같은 이름 동시 등록 방지: 장부 확인 → 생성 → commit 을 한 줄로 (진 요청이 이긴 요청의 리소스를 지우지 않게)
+    async with locks.provisioning(session):
+        return await _create_app(session, actor, name, body)
+
+
+async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCreate) -> AppCreated:
     s = get_settings()
-    name = naming.validate_name(body.name)
     if await session.scalar(select(App).where(App.name == name)):
         raise HTTPException(409, "app already exists")
     if body.db_engine and await session.scalar(select(Database).where(Database.name == naming.db_name(name))):
         raise HTTPException(409, f"같은 이름의 데이터베이스({naming.db_name(name)})가 이미 있어요")
-    suffixes = [b.suffix for b in body.buckets]
-    if len(set(suffixes)) != len(suffixes):
-        raise HTTPException(422, "버킷 이름이 겹쳐요")
 
     created: list[str] = []
-    undo: list = []  # 실패 시 역순 실행할 정리 작업
+    undo: list[tuple[str, object]] = []  # 실패 시 역순 실행할 (리소스 이름, 정리 작업)
     env: dict[str, str] = {}
     notes: list[str] = []
     app = App(name=name, db_engine=body.db_engine)
@@ -138,12 +178,13 @@ async def create_app(
             db, user, pw = naming.db_name(name), naming.db_name(name), naming.new_password()
             if body.db_engine == "postgres":
                 await pg_admin.create_app_db(db, user, pw)
-                undo.append(lambda: pg_admin.drop_app_db(db, user))
+                undo.append((f"postgres database {db} + role {user}", lambda: pg_admin.drop_app_db(db, user)))
                 env["DATABASE_URL"] = f"postgres://{user}:{pw}@{s.public_host}:{s.pg_port}/{db}"
                 owner = DbUser(username=user, host_pattern=None, role="owner")
             else:
                 await mysql_admin.create_app_db(db, user, pw, s.app_host_pattern)
-                undo.append(lambda: mysql_admin.drop_app_db(db, user, s.app_host_pattern))
+                undo.append((f"mysql database {db} + user {user}",
+                             lambda: mysql_admin.drop_app_db(db, user, s.app_host_pattern)))
                 env |= {"DB_HOST": s.public_host, "DB_PORT": str(s.mysql_port), "DB_NAME": db,
                         "DB_USER": user, "DB_PASSWORD": pw}
                 owner = DbUser(username=user, host_pattern=s.app_host_pattern, role="owner")
@@ -157,7 +198,7 @@ async def create_app(
         for spec in body.buckets:
             bucket = naming.bucket_name(name, spec.suffix)
             await run_in_threadpool(s3_admin.create_bucket, bucket, spec.versioning)
-            undo.append(lambda bucket=bucket: run_in_threadpool(s3_admin.delete_bucket, bucket))
+            undo.append((f"bucket {bucket}", lambda bucket=bucket: run_in_threadpool(s3_admin.delete_bucket, bucket)))
             if spec.access == "public":
                 await run_in_threadpool(s3_admin.set_public_read, bucket, True)
             app.buckets.append(Bucket(name=bucket, access=spec.access, versioning=spec.versioning))
@@ -175,7 +216,8 @@ async def create_app(
             if body.issue_bucket_key:
                 buckets = [b.name for b in app.buckets]
                 key_id, secret = await run_in_threadpool(s3_admin.issue_bucket_key, buckets, f"{name}-app", "rw")
-                undo.append(lambda key_id=key_id: run_in_threadpool(s3_admin.revoke_key, key_id))
+                undo.append((f"access key {key_id}",
+                             lambda key_id=key_id: run_in_threadpool(s3_admin.revoke_key, key_id)))
                 env |= {"S3_ACCESS_KEY_ID": key_id, "S3_SECRET_ACCESS_KEY": secret}
                 app.access_keys.append(AccessKey(access_key_id=key_id, name=f"{name}-app", permission="rw"))
                 created.append(f"access key {key_id} (rw)")
@@ -184,16 +226,28 @@ async def create_app(
             notes.append("볼륨(NFS)은 호스트 에이전트 연동 전이라 건너뜀 (TODO)")
 
         session.add(app)
+        # 감사 로그를 앱 행과 같은 트랜잭션으로: commit 이 성공하면 둘 다, 실패하면 둘 다 없음(→ undo)
+        audit.add(session, actor, "app.create", name, created=created)
         await session.commit()
     except Exception as e:
-        await session.rollback()
-        for fn in reversed(undo):
+        # 외부 리소스 정리는 rollback 전에 (rollback 하면 프로비저닝 잠금(advisory xact lock)이 풀린다)
+        rolled_back, leftover = [], list(getattr(e, "leftover", []))  # 서비스 함수가 스스로 못 지운 것
+        for label, fn in reversed(undo):
             try:
                 await fn()
-            except Exception:
-                pass
-        await audit.record(session, actor, "app.create", name, ok=False, error=str(e), rolled_back=created)
-        raise HTTPException(500, f"provisioning failed and was rolled back: {e}") from e
+                rolled_back.append(label)
+            except Exception:  # noqa: BLE001
+                log.exception("app.create undo failed: %s", label)
+                leftover.append(label)
+        await session.rollback()
+        await audit.record(session, actor, "app.create", name, ok=False, error=str(e),
+                           rolled_back=rolled_back, leftover=leftover)
+        if isinstance(e, ResourceExists):
+            status, msg = 409, str(e)
+        elif isinstance(e, IntegrityError) and _is_unique_violation(e):  # 다른 경로(DB·버킷 추가)와 이름이 겹침
+            status, msg = 409, "같은 이름의 리소스가 이미 장부에 있어요"
+        else:
+            status, msg = 500, "앱 등록 실패 (원인은 감사 로그에 있어요)"  # 내부 예외 원문은 응답에 넣지 않는다
+        raise HTTPException(status, _failure_detail(msg, rolled_back, leftover)) from e
 
-    await audit.record(session, actor, "app.create", name, created=created)
     return AppCreated(name=name, created=created, credentials=Credentials(env=env, notes=notes))

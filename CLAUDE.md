@@ -23,6 +23,7 @@
 
 - 모든 서비스는 루트 `docker-compose.yml` 하나로 data VM에서 실행된다.
 - **콘솔 메타DB**: 관리 대상 Postgres 안의 `console` DB. 첫 기동 때 api가 자동 생성(`ensure_console_database`).
+  `CONSOLE_DB_PASSWORD`가 있으면 비슈퍼유저 전용 역할 `console_app`(DB 소유자)로 접속하고, 기동 때 슈퍼유저 연결로 역할·소유권을 맞춘다 (`config.console_url`, README "권한 최소화").
 - 콘솔 DB는 "장부"다. 실제 상태의 원본은 각 서비스(Postgres/MySQL/RustFS)이고, 콘솔 DB에는 앱·계정·키의 **메타데이터만** 저장한다.
 
 ## 디렉터리
@@ -39,7 +40,10 @@ backend/
     audit.py           감사 로그 기록 헬퍼
     routers/           health, auth(로그인 불필요) / overview, apps, buckets, db_users, keys, catalog, audit, restore
     services/
-      naming.py        이름 규칙·식별자 검증·비밀번호 생성  ← SQL 안전성의 핵심
+      naming.py        이름 규칙·식별자 검증·예약어·비밀번호 생성·SCRAM verifier  ← SQL 안전성의 핵심
+      limits.py        외부 호출 시간 제한 (bounded/measure → 실패는 None "측정 불가")
+      locks.py         프로비저닝 직렬화 (asyncio.Lock + pg_advisory_xact_lock)
+      errors.py        ResourceExists (서버에 이미 있음 → 409)
       pg_admin.py      관리 대상 Postgres (asyncpg, 슈퍼유저)
       mysql_admin.py   관리 대상 MySQL (aiomysql, root)
       s3_admin.py      RustFS: 버킷·정책·서명 URL(boto3) + 액세스 키(관리 API /rustfs/admin/v3, httpx). 동기 → run_in_threadpool
@@ -59,7 +63,8 @@ frontend/
   lib/                 api.ts (fetch 래퍼, 401 → /login), server-api.ts (서버 컴포넌트용: 로그인 쿠키 전달),
                        types.ts, format.ts
   app/globals.css      디자인 토큰 + 공용 클래스 (라이트 기본 + [data-theme=dark] + OS 설정)
-docker-compose.yml     postgres, mysql, rustfs, api, web
+docker-compose.yml     postgres, mysql, rustfs, api, web (네트워크 대역 고정 CONSOLE_NET_SUBNET, api 고정 IP CONSOLE_API_IP)
+deploy/postgres/       entrypoint-hba.sh: pg_hba 생성 (슈퍼유저·console_app 은 api 고정 IP 에서만)
 .env.example
 ```
 
@@ -80,6 +85,7 @@ export PG_HOST=127.0.0.1 MYSQL_HOST=127.0.0.1 S3_ENDPOINT=http://127.0.0.1:9000 
 export CONSOLE_DATABASE_URL="postgresql+asyncpg://$PG_SUPERUSER:$PG_SUPERPASS@127.0.0.1:5432/console"
 uvicorn app.main:app --reload            # http://localhost:8000/docs
 pytest -q                                 # 반드시 통과 상태 유지
+# 실제 PG 통합 테스트: TEST_PG_HOST=127.0.0.1 TEST_PG_PORT=25432 TEST_PG_USER=… TEST_PG_PASSWORD=… pytest -q tests/test_pg_integration.py
 alembic revision -m "설명"                # 콘솔 DB 스키마를 바꿀 때 (api 기동 시 자동 upgrade head)
 
 # frontend
@@ -98,8 +104,12 @@ docker compose up -d --build
 
 - SQL 식별자(DB/유저/버킷 이름)는 파라미터 바인딩이 안 되므로 **반드시 `services/naming.py`의 검증 함수를 거친다** (`validate_name`, `pg_ident`, `mysql_ident`, `mysql_host`). 사용자 입력을 f-string으로 SQL에 직접 넣지 않는다.
 - 비밀번호는 `naming.new_password()`(영숫자만)로 생성한다. 사용자가 정한 비밀번호는 받지 않는다.
+- Postgres 역할 비밀번호는 평문 대신 `naming.pg_scram_verifier()`로 넘긴다 (실패한 문장이 서버 로그에 평문으로 남는 문제, 재현됨).
+- 새 앱 이름은 `naming.check_new_app_name()`(예약어: console, postgres, template0/1, 슈퍼유저명, mysql, sys, pg-·console-·xn-- 접두 …)을 거친다. 기존 앱에는 적용하지 않는다.
+- 500 응답 `detail`에 내부 예외 원문(`{e}`)을 넣지 않는다. 원문은 감사 로그 `detail.error`에만.
 - **비밀번호·시크릿은 콘솔 DB에 저장하지 않는다.** 생성 직후 응답에 한 번만 담고 끝. 재발급만 가능.
-- 상태를 바꾸는 모든 API는 `audit.record()`로 감사 로그를 남긴다 (성공·실패 둘 다).
+- 상태를 바꾸는 모든 API는 감사 로그를 남긴다 (성공·실패 둘 다). 장부 행을 바꾸는 성공 경로는 `audit.add()` 후 같은 트랜잭션으로 commit,
+  그 밖은 `audit.record()` (예외를 던지지 않음 — 실패 경로의 원래 오류·한 번만 보여 줄 자격증명을 지키기 위해).
 - 관리자 자격(PG 슈퍼유저, MySQL root, RustFS 루트)은 api 컨테이너에만 있다. 프런트엔드로 절대 내려보내지 않는다.
 - api 포트는 외부에 열지 않는다. 브라우저 → web → api 경로만.
 - health·auth 외 모든 라우터는 `main.py`에서 `Depends(current_actor)`로 로그인을 요구한다. 새 라우터도 `_protected` 목록에 넣는다.
@@ -108,21 +118,28 @@ docker compose up -d --build
 - 덤프 복원은 **소유자로 SET ROLE 할 수 없는** 임시 역할로 실행 (`GRANT owner TO temp WITH INHERIT TRUE, SET FALSE`). 소유자로 전환하면 덤프가 소유자 비밀번호·`search_path`를 바꿀 수 있다 (재현됨). 복원 뒤 객체는 소유자에게 REASSIGN, 계정 권한 재적용.
 - MySQL 덤프의 DEFINER 는 문자열·주석을 걷어낸 코드에서 하나라도 남으면 거부 (`#`/`--` 주석 끼워 넣기 우회가 재현됨). 임시 유저가 `SET_ANY_DEFINER`를 가지므로 이 검사가 앱 간 권한 상승을 막는 핵심이다.
 - api 기동 시 보안 정리: 콘솔·postgres·template1·관리자 DB 의 PUBLIC CONNECT 회수, 남은 복원용 임시 계정·업로드 임시 파일 삭제 (`main.startup_hardening`).
+  남은 위험 설정(메타DB 슈퍼유저 접속, pg_hba 슈퍼유저 전체 허용, MySQL `root@'%'`)은 `보안 점검:` 경고만 (`main.security_warnings`).
+- api 컨테이너에는 사용량 계산에 필요한 `/srv/volumes`, `/srv/backups`만 읽기 전용 마운트 (DB 원시 데이터 파일을 보지 않게).
 - 컨테이너는 root 로 실행하지 않는다 (api uid 10010, web `node`).
 - 앱 액세스 키 정책은 객체 단위 동작만 (`s3_admin._ACTIONS`). `s3:*`는 버킷 정책 변경·버킷 삭제까지 허용하므로 쓰지 않는다.
 
 **프로비저닝**
 
-- 여러 리소스를 만드는 작업은 `routers/apps.py`의 `create_app`처럼 **undo 스택**을 쓴다: 리소스 하나 만들 때마다 정리 함수를 쌓고, 실패하면 역순 실행 후 실패를 감사 로그에 남긴다.
+- 여러 리소스를 만드는 작업은 `routers/apps.py`의 `create_app`처럼 **undo 스택**을 쓴다: 리소스 하나 만들 때마다 (이름, 정리 함수)를 쌓고, 실패하면 역순 실행 후 정리한 것(`rolled_back`)·남은 것(`leftover`)을 응답과 감사 로그에 남긴다.
+- 리소스를 만드는 엔드포인트는 `locks.provisioning(session)` 안에서 장부 확인 → 생성 → commit 한다 (동시 등록 시 진 요청이 이긴 요청의 버킷을 지운 사례). 외부 리소스 정리는 rollback(잠금 해제) **전에**.
+- 만들기 전에 실제 서버에 같은 DB·역할·유저·버킷이 있는지 확인하고 있으면 `ResourceExists` → 409. **내가 만들지 않은 리소스는 undo 에 넣지 않는다** (RustFS 는 이미 있는 내 버킷의 CreateBucket 을 성공 처리한다).
+- 서비스 함수가 리소스 여러 개를 만들면 (`create_app_db`) 함수 안에서 방금 만든 것을 정리하고 다시 던진다.
 - Postgres `CREATE DATABASE`는 트랜잭션 안에서 실행할 수 없다 → 문장 단위로 실행.
 - 앱 이름 → 리소스 이름: 기본 DB/소유자 계정 = 하이픈을 `_`로 (`my-app` → `my_app`), 추가 DB = `<db>_<용도>`, 추가 계정 = `<db>_<용도>`, 버킷 = `<앱이름>-<용도>` (기본 비공개 `-files`, 공개 `-public`). 앱당 버킷 여러 개 (`buckets` 테이블).
-- 외부 서비스 호출에는 타임아웃을 건다 (현재 connect 3초).
+- 외부 서비스 호출에는 타임아웃을 건다. 화면 조회(크기·사용량·상태)는 `limits.measure()`로 `EXTERNAL_TIMEOUT`(5초) 안에 끝나지 않으면 None("측정 불가", 프런트 `measured()`), 여러 조회는 `asyncio.gather`로 병렬.
+  여러 버킷 측정은 `measure(..., deadline=)`로 마감 하나를 공유한다. 메타DB 는 `CONSOLE_DB_TIMEOUT`/`CONSOLE_DB_COMMAND_TIMEOUT`, 처리 안 된 시간 초과·접속 실패는 503 (`main.meta_db_unavailable`).
+  관리 작업: PG `command_timeout`, MySQL `@_limited`(`ADMIN_COMMAND_TIMEOUT` 60초, 정리 블록 문장도 `wait_for`), RustFS 조회는 `s3_admin.quick_client()`. aiomysql `connect_timeout`은 TCP 연결에만 걸린다(핸드셰이크 제외) → `wait_for`로 감싼다.
 
 **코드**
 
 - 스키마를 바꾸면 `backend/app/schemas.py`와 `frontend/lib/types.ts`를 같이 바꾼다.
 - 콘솔 DB 모델(`models.py`)을 바꾸면 **Alembic 마이그레이션을 추가**한다 (`create_all` 쓰지 않음). `tests/test_migrations.py`가 모델과 마이그레이션 결과의 컬럼을 비교한다.
-- rollback 하면 ORM 객체가 만료된다 → 실패 처리에서 `app.name` 같은 값은 rollback 전에 꺼내 두고, 외부 리소스 정리도 rollback 전에 한다.
+- commit 이 실패하면 세션이 rollback 대기 상태가 되어 ORM 속성 접근부터 `PendingRollbackError` 다. rollback·`audit.record` 실패 뒤엔 객체가 만료된다 → except·record 뒤에서 쓸 값(`app.name`, 엔진, 응답·접속 정보)은 **try 전에** 지역 변수로 꺼내 둔다. 외부 리소스 정리도 rollback 전에. `tests/test_pg_integration.py`(실제 PG, `TEST_PG_HOST`)가 이 경로를 확인한다.
 - boto3 등 동기 호출은 `run_in_threadpool`로 감싼다.
 - 새 기능에는 테스트를 추가한다. 외부 서비스는 `tests/test_apps.py`처럼 monkeypatch로 가짜를 쓴다.
 - 프런트 색상은 `globals.css`의 CSS 변수만 쓴다. 하드코딩 색 추가 금지 (위험 버튼은 `--danger-solid`). 라이트/다크 둘 다에서 확인. 다크 값은 `[data-theme="dark"]`와 OS 설정용 `@media` 블록 두 곳에 같이 고친다.
@@ -167,7 +184,9 @@ docker compose up -d --build
   - 작업 상태는 api 메모리에만 (재시작 시 사라짐, 결과는 감사 로그 `db.restore`)
 - 목록 페이지: 데이터베이스(콘솔 밖 DB 포함), 버킷(콘솔 밖 버킷 포함), 액세스 키, 감사 로그(종류 필터·실패만·검색·페이지)
 - 라이트/다크 테마(쿠키 + OS 설정)
-- 테스트 82개 (마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙, 등록/롤백, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
+- 테스트 152개 (실제 PG 통합 5개는 `TEST_PG_HOST` 있을 때만, 마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙·예약어, 등록/롤백·남은 리소스, 동시 등록, 시간 제한, SCRAM, 감사 로그 트랜잭션, 권한 최소화, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
+- CTO 리뷰 2차(검증) 수정: commit 실패 시 정리 누락(N1), 재발급 후 비밀번호 소실(N2), 메타DB 시간 제한·503(N3), 버킷 측정 마감(N4), 관리자 접속 api 고정 IP(N5), MySQL 정리 시간 제한(N6), CONSOLE_DB_USER 충돌 기동 거부(N7)
+- CTO 리뷰 1차 수정 (`fix/review-round1`): 외부 서비스 멈춤 시 무기한 대기, 동시 등록 버킷 삭제, PG 로그 평문 비밀번호, 부분 생성 잔존·예약 이름, 감사 로그 실패 시 자격증명 소실·500 내부 예외 노출, 메타DB 슈퍼유저·`/srv` 전체 마운트·관리자 계정 내부망 노출
 
 미구현 (화면에 없음)
 
@@ -206,4 +225,7 @@ docker compose up -d --build
 - 덤프 업로드 앞단 리버스 프록시의 본문 크기 제한(nginx `client_max_body_size` 등)을 늘려야 큰 덤프가 올라간다. api 쪽 상한은 `RESTORE_MAX_BYTES`(기본 10GB), 임시 파일 위치는 `RESTORE_TMP_DIR`.
 - Postgres 카탈로그(`pg_database`, `pg_roles`)는 모든 계정이 볼 수 있다 → 다른 앱의 DB·계정 **이름**은 숨길 수 없다 (내용은 못 봄).
 - 운영 체크리스트: `.env` 는 `chmod 600` (관리자 자격이 평문), `COOKIE_SECURE=true`(HTTPS 뒤), `SESSION_SECRET` 설정, DB·S3 포트는 앱 VM 대역만 방화벽 허용, `RESTORE_TMP_DIR`는 암호화된 디스크의 전용 볼륨.
-- 개요 API는 호출할 때마다 모든 버킷을 나열한다 → 버킷이 커지면 6번(캐시) 전에 느려질 수 있음.
+- 개요 API는 호출할 때마다 모든 버킷을 나열한다 → 버킷이 커지면 6번(캐시) 전에 느려질 수 있음. 지금은 5초 안에 못 재면 "측정 불가"로 표시된다.
+- Postgres pg_hba 는 데이터 폴더의 파일이 아니라 `deploy/postgres/entrypoint-hba.sh` 가 만드는 `/etc/postgresql/pg_hba.conf` (`-c hba_file`). 슈퍼유저·`console_app`은 `CONSOLE_API_IP/32`·127.0.0.1 에서만, 다른 주소는 reject. compose 대역 전체를 허용하지 말 것 (게이트웨이 .1·포트 전달 프록시를 거친 호스트 경유 연결이 들어온다, 재현됨). MySQL root 도 `root@'<CONSOLE_API_IP>'`. 로컬 개발은 `PG_ADMIN_CIDR=0.0.0.0/0`.
+- MySQL `MYSQL_ROOT_HOST`는 데이터 폴더를 처음 만들 때만 적용된다. 기존 배포는 README 의 `RENAME USER 'root'@'%' …`.
+- asyncpg 는 `"char"` 타입(`pg_class.relkind` 등)을 bytes 로 돌려준다 → SQL 에서 `::text` 로 캐스트.

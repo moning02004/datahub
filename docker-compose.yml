@@ -4,6 +4,17 @@
 #                 → backend/frontend 는 로컬에서 직접 실행 (CLAUDE.md 참고)
 name: data
 
+# compose 네트워크 대역 고정 + api 고정 IP: Postgres 슈퍼유저(pg_hba)·MySQL root 를 api 컨테이너 IP 하나에서만 허용.
+# (대역 전체를 허용하면 게이트웨이 .1·포트 전달 프록시 주소로 들어오는 호스트 경유 연결까지 허용된다)
+# 다른 네트워크와 겹치면 CONSOLE_NET_SUBNET·CONSOLE_NET_DYNAMIC·CONSOLE_API_IP 를 같이 바꾼다 (README '권한 최소화').
+# 다른 컨테이너는 ip_range(동적 할당 범위)에서만 IP 를 받으므로 api 고정 IP 와 겹치지 않는다.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${CONSOLE_NET_SUBNET:-172.30.30.0/24}
+          ip_range: ${CONSOLE_NET_DYNAMIC:-172.30.30.128/25}
+
 services:
   postgres:
     image: postgres:18
@@ -14,10 +25,16 @@ services:
       POSTGRES_PASSWORD: ${PG_SUPERPASS}
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
       TZ: Asia/Seoul
+      # pg_hba 생성용 (deploy/postgres/entrypoint-hba.sh): 관리자 역할은 api 고정 IP 에서만
+      CONSOLE_API_IP: ${CONSOLE_API_IP:-172.30.30.10}
+      CONSOLE_DB_USER: ${CONSOLE_DB_USER:-console_app}
+      PG_ADMIN_CIDR: ${PG_ADMIN_CIDR:-}
+    entrypoint: ["/bin/sh", "/deploy/entrypoint-hba.sh"]
     command: ["postgres", "-c", "shared_buffers=${PG_SHARED_BUFFERS:-1GB}", "-c", "max_connections=200"]
     ports: ["${BIND_IP}:5432:5432"]
     volumes:
       - ${DATA_ROOT_HOST:-/srv}/postgres:/var/lib/postgresql   # PG18+: /var/lib/postgresql 에 마운트
+      - ./deploy/postgres:/deploy:ro
     shm_size: 256mb
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${PG_SUPERUSER}"]
@@ -31,6 +48,8 @@ services:
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      # root 는 api 고정 IP 에서만 (기본 '%' 대신). 처음 초기화할 때만 적용 → 기존 배포는 README 의 RENAME USER
+      MYSQL_ROOT_HOST: ${MYSQL_ROOT_HOST:-${CONSOLE_API_IP:-172.30.30.10}}
       TZ: Asia/Seoul
     command:
       - --character-set-server=utf8mb4
@@ -72,14 +91,19 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      CONSOLE_DATABASE_URL: postgresql+asyncpg://${PG_SUPERUSER}:${PG_SUPERPASS}@postgres:5432/console
+      # 콘솔 메타DB: .env 에 CONSOLE_DB_PASSWORD 가 있으면 전용 비슈퍼유저 역할(console DB 소유자)로 접속.
+      # 없으면 예전처럼 슈퍼유저 (config.console_url). CONSOLE_DATABASE_URL 은 쓰지 않는다
       PG_HOST: postgres
       MYSQL_HOST: mysql
       S3_ENDPOINT: http://rustfs:9000
       PUBLIC_HOST: ${BIND_IP}
       DATA_ROOT: /srv
-    volumes:
-      - ${DATA_ROOT_HOST:-/srv}:/srv:ro      # 디스크/디렉터리 사용량 계산용 (읽기 전용)
+    volumes:   # 사용량 계산에 필요한 폴더만 (읽기 전용). /srv/postgres·mysql 원시 데이터 파일은 보지 않는다
+      - ${DATA_ROOT_HOST:-/srv}/volumes:/srv/volumes:ro
+      - ${DATA_ROOT_HOST:-/srv}/backups:/srv/backups:ro
+    networks:
+      default:
+        ipv4_address: ${CONSOLE_API_IP:-172.30.30.10}   # pg_hba·MySQL root 가 이 주소만 허용 (동적 범위 밖)
     depends_on:
       postgres: { condition: service_healthy }
       mysql: { condition: service_healthy }

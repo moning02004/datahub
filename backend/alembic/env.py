@@ -26,7 +26,7 @@ def _run(connection) -> None:
 
 
 async def _run_async() -> None:
-    engine = create_async_engine(get_settings().console_database_url)
+    engine = create_async_engine(get_settings().console_url)
     async with engine.connect() as conn:
         await conn.run_sync(_run)
         await conn.commit()
@@ -34,7 +34,7 @@ async def _run_async() -> None:
 
 
 if context.is_offline_mode():
-    context.configure(url=get_settings().console_database_url, target_metadata=target_metadata, literal_binds=True)
+    context.configure(url=get_settings().console_url, target_metadata=target_metadata, literal_binds=True)
     with context.begin_transaction():
         context.run_migrations()
 else:

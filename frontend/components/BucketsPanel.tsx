@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import { bytes, when } from "@/lib/format";
+import { bytes, measured, when } from "@/lib/format";
 import type { Bucket, BucketAccess, ObjectEntry, Presigned } from "@/lib/types";
 import Dialog from "./Dialog";
 import { IconCheck, IconCopy, IconFolder, IconGlobe, IconLink, IconLock, IconPlus } from "./Icons";
@@ -52,7 +52,7 @@ export default function BucketsPanel({ app, buckets }: { app: string; buckets: B
                       <span className={`badge ${pub ? "badge-warn" : ""}`}>{pub ? <IconGlobe size={12} /> : <IconLock size={12} />}{pub ? "공개 읽기" : "비공개"}</span>
                       {b.versioning && <span className="badge" style={{ marginLeft: 6 }}>버저닝</span>}
                     </td>
-                    <td className="t-right num">{bytes(b.bytes)}</td>
+                    <td className="t-right num">{measured(b.bytes)}</td>
                     <td className="t-right num">{b.objects?.toLocaleString() ?? "—"}</td>
                     <td className="actions">
                       <RowMenu label={`${b.name} 작업`} items={[
