@@ -50,7 +50,10 @@ async def add_bucket(
 ):
     async with locks.provisioning(session):
         app = await _app(session, name)
-        bucket = naming.bucket_name(app.name, body.suffix)
+        # commit 이 실패하면 세션이 rollback 대기 상태가 되어 ORM 속성 접근이 PendingRollbackError 를 낸다
+        # → except 에서 쓸 값은 try 전에 꺼내 둔다
+        app_id, app_name = app.id, app.name
+        bucket = naming.bucket_name(app_name, body.suffix)
         if await session.scalar(select(Bucket).where(Bucket.name == bucket)):
             raise HTTPException(409, "이미 있는 버킷이에요")
         created = False
@@ -59,12 +62,11 @@ async def add_bucket(
             created = True
             if body.access == "public":
                 await run_in_threadpool(s3_admin.set_public_read, bucket, True)
-            b = Bucket(app_id=app.id, name=bucket, access=body.access, versioning=body.versioning)
+            b = Bucket(app_id=app_id, name=bucket, access=body.access, versioning=body.versioning)
             session.add(b)
-            audit.add(session, actor, "bucket.create", bucket, app=app.name, access=body.access)
+            audit.add(session, actor, "bucket.create", bucket, app=app_name, access=body.access)
             await session.commit()
         except Exception as e:
-            app_name = app.name  # rollback 하면 ORM 객체가 만료되므로 먼저 꺼낸다
             if created:  # rollback(잠금 해제) 전에 정리
                 try:
                     await run_in_threadpool(s3_admin.delete_bucket, bucket)
