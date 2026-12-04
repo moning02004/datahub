@@ -38,12 +38,14 @@ backend/
     auth.py            로그인 세션 토큰(HMAC 서명 쿠키), 로그인 실패 제한
     deps.py            current_actor (세션 쿠키 → 관리자 이름, 없으면 401)
     audit.py           감사 로그 기록 헬퍼
-    routers/           health, auth(로그인 불필요) / overview, apps, buckets, db_users, keys, catalog, audit, restore
+    routers/           health, auth(로그인 불필요) / overview, apps, buckets, db_users, keys, catalog, audit, restore, ops(진행 단계)
     services/
       naming.py        이름 규칙·식별자 검증·예약어·비밀번호 생성·SCRAM verifier  ← SQL 안전성의 핵심
       limits.py        외부 호출 시간 제한 (bounded/measure → 실패는 None "측정 불가")
       locks.py         프로비저닝 직렬화 (asyncio.Lock + pg_advisory_xact_lock)
       errors.py        ResourceExists (서버에 이미 있음 → 409)
+      progress.py      생성 작업 진행 단계 (X-Console-Op 헤더 → GET /ops/<id> 폴링, 감사 로그 detail.steps)
+      ledger.py        commit_verified: 결과 불명 commit(시간 초과·연결 끊김) 재확인 / CommitUnknown
       pg_admin.py      관리 대상 Postgres (asyncpg, 슈퍼유저)
       mysql_admin.py   관리 대상 MySQL (aiomysql, root)
       s3_admin.py      RustFS: 버킷·정책·서명 URL(boto3) + 액세스 키(관리 API /rustfs/admin/v3, httpx). 동기 → run_in_threadpool
@@ -59,7 +61,7 @@ frontend/
   app/api/restore-upload, object-upload  큰 업로드 스트리밍 전달 (rewrite 대신, lib/stream-proxy.ts)
   components/          TopBar·NavLinks·UserMenu·ThemeToggle, Dialog, SecretBlock, Icons,
                        RowMenu(⋮ 메뉴·copy·toast), DatabasesPanel, DbUsersPanel, BucketsPanel, KeysPanel, ObjectBrowser,
-                       RestoreDialog(useRestoreJobs), NewAppForm, DiskMeter
+                       RestoreDialog(useRestoreJobs), NewAppForm, DiskMeter, OpProgress(useOpProgress·OpSteps)
   lib/                 api.ts (fetch 래퍼, 401 → /login), server-api.ts (서버 컴포넌트용: 로그인 쿠키 전달),
                        types.ts, format.ts
   app/globals.css      디자인 토큰 + 공용 클래스 (라이트 기본 + [data-theme=dark] + OS 설정)
@@ -130,6 +132,10 @@ docker compose pull && docker compose up -d
 
 - 여러 리소스를 만드는 작업은 `routers/apps.py`의 `create_app`처럼 **undo 스택**을 쓴다: 리소스 하나 만들 때마다 (이름, 정리 함수)를 쌓고, 실패하면 역순 실행 후 정리한 것(`rolled_back`)·남은 것(`leftover`)을 응답과 감사 로그에 남긴다.
 - 리소스를 만드는 엔드포인트는 `locks.provisioning(session)` 안에서 장부 확인 → 생성 → commit 한다 (동시 등록 시 진 요청이 이긴 요청의 버킷을 지운 사례). 외부 리소스 정리는 rollback(잠금 해제) **전에**.
+- 외부 리소스를 만든 뒤의 장부 commit 은 `ledger.commit_verified(session, saved, what)` 로 한다. COMMIT 이 시간 초과로 끊겨도 서버에선 커밋됐을 수 있다 (HDD 에서 WAL fsync 대기로 10초 초과, 실제로 겪음).
+  결과 불명이면 원래 트랜잭션이 끝나기를(advisory 잠금) 기다려 장부를 다시 보고: 저장됨 → 성공(정리 안 함), 안 됨 → 평소처럼 정리, 확인 불가 → `CommitUnknown` → **지우지 말고** 503 + 남은 리소스로 알린다.
+- 생성 엔드포인트는 `op = progress.begin(request)` 후 단계마다 `async with op.step("…")`, 서비스 함수 안은 `progress.step("…")`. 감사 로그에 `steps=op.summary()`. 단계 이름에 비밀번호·시크릿 금지.
+  프런트는 `useOpProgress().run(opId => api.addX(..., opId))` + `<OpSteps>` (요청에 `x-console-op` 헤더).
 - 만들기 전에 실제 서버에 같은 DB·역할·유저·버킷이 있는지 확인하고 있으면 `ResourceExists` → 409. **내가 만들지 않은 리소스는 undo 에 넣지 않는다** (RustFS 는 이미 있는 내 버킷의 CreateBucket 을 성공 처리한다).
 - 서비스 함수가 리소스 여러 개를 만들면 (`create_app_db`) 함수 안에서 방금 만든 것을 정리하고 다시 던진다.
 - Postgres `CREATE DATABASE`는 트랜잭션 안에서 실행할 수 없다 → 문장 단위로 실행.
@@ -187,7 +193,9 @@ docker compose pull && docker compose up -d
   - 작업 상태는 api 메모리에만 (재시작 시 사라짐, 결과는 감사 로그 `db.restore`)
 - 목록 페이지: 데이터베이스(콘솔 밖 DB 포함), 버킷(콘솔 밖 버킷 포함), 액세스 키, 감사 로그(종류 필터·실패만·검색·페이지)
 - 라이트/다크 테마(쿠키 + OS 설정)
-- 테스트 152개 (실제 PG 통합 5개는 `TEST_PG_HOST` 있을 때만, 마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙·예약어, 등록/롤백·남은 리소스, 동시 등록, 시간 제한, SCRAM, 감사 로그 트랜잭션, 권한 최소화, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
+- 진행 단계 표시: 앱 등록·DB 추가·버킷 추가 화면에 단계별 진행·걸린 시간(3초+ 강조, 화면 새로 고침 포함), 감사 로그 `detail.steps`. 계정·키 추가는 백엔드만 기록 (화면 미연결)
+- 메타DB 연결만 `synchronous_commit=off` (`db._engine_kwargs`): 장부 COMMIT 이 fsync 를 기다리지 않음. 앱 DB 는 그대로
+- 테스트 164개 (실제 PG 통합 7개는 `TEST_PG_HOST` 있을 때만, 마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙·예약어, 등록/롤백·남은 리소스, 동시 등록, 시간 제한, SCRAM, 감사 로그 트랜잭션, 권한 최소화, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
 - CTO 리뷰 2차(검증) 수정: commit 실패 시 정리 누락(N1), 재발급 후 비밀번호 소실(N2), 메타DB 시간 제한·503(N3), 버킷 측정 마감(N4), 관리자 접속 api 고정 IP(N5), MySQL 정리 시간 제한(N6), CONSOLE_DB_USER 충돌 기동 거부(N7)
 - CTO 리뷰 1차 수정 (`fix/review-round1`): 외부 서비스 멈춤 시 무기한 대기, 동시 등록 버킷 삭제, PG 로그 평문 비밀번호, 부분 생성 잔존·예약 이름, 감사 로그 실패 시 자격증명 소실·500 내부 예외 노출, 메타DB 슈퍼유저·`/srv` 전체 마운트·관리자 계정 내부망 노출
 

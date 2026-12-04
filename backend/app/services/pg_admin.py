@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import asyncpg
 
 from ..config import get_settings
+from . import progress
 from .errors import ResourceExists
 from .limits import bounded
 from .naming import new_password, pg_ident, pg_scram_verifier
@@ -18,10 +19,11 @@ from .naming import new_password, pg_ident, pg_scram_verifier
 async def connect(database: str = "postgres"):
     s = get_settings()
     # timeout: 접속(TCP + 인증)까지, command_timeout: 문장 하나 (서버가 멈춰도 무기한 기다리지 않게)
-    conn = await asyncpg.connect(
-        host=s.pg_host, port=s.pg_port, user=s.pg_superuser, password=s.pg_superpass, database=database,
-        timeout=s.external_timeout, command_timeout=s.admin_command_timeout,
-    )
+    async with progress.step("Postgres 접속"):
+        conn = await asyncpg.connect(
+            host=s.pg_host, port=s.pg_port, user=s.pg_superuser, password=s.pg_superpass, database=database,
+            timeout=s.external_timeout, command_timeout=s.admin_command_timeout,
+        )
     try:
         yield conn
     finally:
@@ -83,13 +85,17 @@ async def create_app_db(db: str, user: str, password: str) -> None:
     CREATE DATABASE 는 트랜잭션 안에서 못 돌린다 → 문장 단위 실행."""
     u, d = pg_ident(user), pg_ident(db)
     async with connect() as c:
-        await _ensure_absent(c, role=user, db=db)
-        await c.execute(f"CREATE ROLE {u} LOGIN PASSWORD '{pg_scram_verifier(password)}'")
+        async with progress.step("같은 이름의 역할·DB 가 서버에 있는지 확인"):
+            await _ensure_absent(c, role=user, db=db)
+        async with progress.step(f"역할 {user} 만들기"):
+            await c.execute(f"CREATE ROLE {u} LOGIN PASSWORD '{pg_scram_verifier(password)}'")
         db_created = False
         try:
-            await c.execute(f"CREATE DATABASE {d} OWNER {u}")
+            async with progress.step(f"CREATE DATABASE {db} (디스크 쓰기가 많아 느릴 수 있음)"):
+                await c.execute(f"CREATE DATABASE {d} OWNER {u}")
             db_created = True
-            await c.execute(f"REVOKE ALL ON DATABASE {d} FROM PUBLIC")
+            async with progress.step("다른 계정의 접속 권한 회수"):
+                await c.execute(f"REVOKE ALL ON DATABASE {d} FROM PUBLIC")
         except BaseException as e:
             left = []
             try:
@@ -190,9 +196,12 @@ async def swap_database(new: str, target: str) -> None:
 async def create_owned_database(db: str, owner: str) -> None:
     """앱 소유자 계정이 소유하는 DB 추가 (서버에 이미 있으면 ResourceExists)."""
     async with connect() as c:
-        await _ensure_absent(c, db=db)
-        await c.execute(f"CREATE DATABASE {pg_ident(db)} OWNER {pg_ident(owner)}")
-        await c.execute(f"REVOKE ALL ON DATABASE {pg_ident(db)} FROM PUBLIC")
+        async with progress.step("같은 이름의 DB 가 서버에 있는지 확인"):
+            await _ensure_absent(c, db=db)
+        async with progress.step(f"CREATE DATABASE {db} (디스크 쓰기가 많아 느릴 수 있음)"):
+            await c.execute(f"CREATE DATABASE {pg_ident(db)} OWNER {pg_ident(owner)}")
+        async with progress.step("다른 계정의 접속 권한 회수"):
+            await c.execute(f"REVOKE ALL ON DATABASE {pg_ident(db)} FROM PUBLIC")
 
 
 async def create_login(user: str, password: str) -> None:

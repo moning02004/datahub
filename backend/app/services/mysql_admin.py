@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 import aiomysql
 
 from ..config import get_settings
+from . import progress
 from .errors import ResourceExists
 from .limits import bounded
 from .naming import mysql_host, mysql_ident, new_password
@@ -24,10 +25,11 @@ _DB_OPTIONS = "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
 @asynccontextmanager
 async def connect():
     s = get_settings()
-    conn = await asyncio.wait_for(aiomysql.connect(
-        host=s.mysql_host, port=s.mysql_port, user="root", password=s.mysql_root_password, autocommit=True,
-        connect_timeout=s.external_timeout,
-    ), s.external_timeout)
+    async with progress.step("MySQL 접속"):
+        conn = await asyncio.wait_for(aiomysql.connect(
+            host=s.mysql_host, port=s.mysql_port, user="root", password=s.mysql_root_password, autocommit=True,
+            connect_timeout=s.external_timeout,
+        ), s.external_timeout)
     try:
         yield conn
     finally:
@@ -105,13 +107,17 @@ async def create_app_db(db: str, user: str, password: str, host_pattern: str) ->
     host = mysql_host(host_pattern)
     mysql_ident(user)
     async with connect() as c, c.cursor() as cur:
-        await _ensure_absent(cur, user=user, db=db)
-        await cur.execute(f"CREATE DATABASE {mysql_ident(db)} {_DB_OPTIONS}")
+        async with progress.step("같은 이름의 유저·DB 가 서버에 있는지 확인"):
+            await _ensure_absent(cur, user=user, db=db)
+        async with progress.step(f"CREATE DATABASE {db}"):
+            await cur.execute(f"CREATE DATABASE {mysql_ident(db)} {_DB_OPTIONS}")
         user_created = False
         try:
-            await cur.execute(f"CREATE USER '{user}'@'{host}' IDENTIFIED BY '{password}'")
+            async with progress.step(f"유저 {user} 만들기"):
+                await cur.execute(f"CREATE USER '{user}'@'{host}' IDENTIFIED BY '{password}'")
             user_created = True
-            await cur.execute(f"GRANT ALL PRIVILEGES ON {mysql_ident(db)}.* TO '{user}'@'{host}'")
+            async with progress.step("DB 권한 주기"):
+                await cur.execute(f"GRANT ALL PRIVILEGES ON {mysql_ident(db)}.* TO '{user}'@'{host}'")
         except BaseException as e:
             steps = [(f"mysql user {user}", f"DROP USER IF EXISTS '{user}'@'{host}'")] if user_created else []
             steps.append((f"mysql database {db}", f"DROP DATABASE IF EXISTS {mysql_ident(db)}"))
@@ -194,9 +200,12 @@ async def create_owned_database(db: str, owner: str, host_pattern: str) -> None:
     host = mysql_host(host_pattern)
     mysql_ident(owner)
     async with connect() as c, c.cursor() as cur:
-        await _ensure_absent(cur, db=db)
-        await cur.execute(f"CREATE DATABASE {mysql_ident(db)} {_DB_OPTIONS}")
-        await cur.execute(f"GRANT ALL PRIVILEGES ON {mysql_ident(db)}.* TO '{owner}'@'{host}'")
+        async with progress.step("같은 이름의 DB 가 서버에 있는지 확인"):
+            await _ensure_absent(cur, db=db)
+        async with progress.step(f"CREATE DATABASE {db}"):
+            await cur.execute(f"CREATE DATABASE {mysql_ident(db)} {_DB_OPTIONS}")
+        async with progress.step("소유자 계정에 권한 주기"):
+            await cur.execute(f"GRANT ALL PRIVILEGES ON {mysql_ident(db)}.* TO '{owner}'@'{host}'")
 
 
 @_limited

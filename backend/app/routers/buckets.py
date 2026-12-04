@@ -22,7 +22,7 @@ from ..db import get_session
 from ..deps import current_actor
 from ..models import App, Bucket
 from ..schemas import BrowseOut, BucketCreate, BucketOut, ObjectOut, PresignOut, PresignRequest
-from ..services import locks, naming, s3_admin
+from ..services import ledger, locks, naming, progress, s3_admin
 from ..services.errors import ResourceExists
 from .apps import bucket_out
 
@@ -46,8 +46,10 @@ async def _bucket(session: AsyncSession, name: str, bucket: str) -> Bucket:
 
 @router.post("", response_model=BucketOut, status_code=201)
 async def add_bucket(
-    name: str, body: BucketCreate, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)
+    name: str, body: BucketCreate, request: Request,
+    session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
 ):
+    op = progress.begin(request)
     async with locks.provisioning(session):
         app = await _app(session, name)
         # commit 이 실패하면 세션이 rollback 대기 상태가 되어 ORM 속성 접근이 PendingRollbackError 를 낸다
@@ -58,27 +60,41 @@ async def add_bucket(
             raise HTTPException(409, "이미 있는 버킷이에요")
         created = False
         try:
-            await run_in_threadpool(s3_admin.create_bucket, bucket, body.versioning)
+            async with op.step(f"버킷 {bucket} 만들기"):
+                await run_in_threadpool(s3_admin.create_bucket, bucket, body.versioning)
             created = True
             if body.access == "public":
-                await run_in_threadpool(s3_admin.set_public_read, bucket, True)
+                async with op.step("공개 읽기 정책 걸기"):
+                    await run_in_threadpool(s3_admin.set_public_read, bucket, True)
             b = Bucket(app_id=app_id, name=bucket, access=body.access, versioning=body.versioning)
             session.add(b)
-            audit.add(session, actor, "bucket.create", bucket, app=app_name, access=body.access)
-            await session.commit()
+            audit.add(session, actor, "bucket.create", bucket, app=app_name, access=body.access, steps=op.summary())
+            async with op.step("장부에 저장 (commit)"):
+                await ledger.commit_verified(session, lambda c: _bucket_saved(bucket, c), f"bucket {bucket}")
         except Exception as e:
-            if created:  # rollback(잠금 해제) 전에 정리
+            unknown = isinstance(e, ledger.CommitUnknown)
+            if created and not unknown:  # rollback(잠금 해제) 전에 정리. 저장 결과를 모르면 지우지 않는다
                 try:
-                    await run_in_threadpool(s3_admin.delete_bucket, bucket)
+                    async with op.step(f"되돌리기: 버킷 {bucket} 삭제"):
+                        await run_in_threadpool(s3_admin.delete_bucket, bucket)
                 except Exception:
                     pass
             await session.rollback()
-            await audit.record(session, actor, "bucket.create", bucket, ok=False, error=str(e), app=app_name)
+            await audit.record(session, actor, "bucket.create", bucket, ok=False, error=str(e), app=app_name,
+                               steps=op.summary(), **({"leftover": [f"bucket {bucket}"]} if unknown else {}))
+            if unknown:
+                raise HTTPException(503, f"장부 저장 결과를 확인하지 못했어요. 버킷 {bucket} 은(는) 지우지 않았어요 "
+                                         "— 목록에 보이면 정상이에요") from e
             if isinstance(e, ResourceExists):
                 raise HTTPException(409, str(e)) from e
             raise HTTPException(500, "버킷 생성 실패 (정리함, 원인은 감사 로그에 있어요)") from e
-    await session.refresh(b)
+    # commit 이 결과 불명 → 확인 후 성공이면 b 는 rollback 으로 만료됐다 → 다시 읽는다
+    b = await session.scalar(select(Bucket).where(Bucket.name == bucket))
     return await bucket_out(b)
+
+
+async def _bucket_saved(bucket: str, s: AsyncSession) -> bool:
+    return await s.scalar(select(Bucket.id).where(Bucket.name == bucket)) is not None
 
 
 @router.get("/{bucket}/objects", response_model=list[ObjectOut])

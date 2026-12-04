@@ -252,3 +252,15 @@ class BrowseOut(BaseModel):
     prefixes: list[str]  # 하위 폴더 (끝이 /)
     objects: list[ObjectOut]
     next_token: str | None
+
+
+class OpStepOut(BaseModel):
+    label: str
+    status: Literal["running", "ok", "failed"]
+    ms: int  # 걸린 시간 (진행 중이면 지금까지)
+
+
+class OpProgressOut(BaseModel):
+    """앱 등록·DB/버킷/계정/키 추가의 진행 단계 (services/progress.py). 비밀번호·시크릿은 담지 않는다."""
+    steps: list[OpStepOut]
+    elapsed_ms: int

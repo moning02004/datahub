@@ -179,3 +179,45 @@ def test_set_grants_and_delete_user_survive_audit_failure(pg):
     r = pg.delete(f"/apps/{APP}/db-users/audok_x")
     assert r.status_code == 204, r.text
     assert not asyncio.run(_exists("SELECT 1 FROM pg_roles WHERE rolname = $1", "audok_x"))
+
+
+@pytest.mark.parametrize("finish", ["commit", "rollback"])
+def test_ledger_check_waits_for_original_transaction(finish):
+    """장부 COMMIT 이 시간 초과로 끊겨도 서버에선 커밋이 진행 중일 수 있다 → 확인은 원래 트랜잭션이 끝난 뒤에 해야
+    정확하다 (프로비저닝 advisory 잠금이 풀릴 때까지 기다림). 일찍 확인하면 '저장 안 됨'으로 보고 리소스를 지운다."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.services import ledger, locks
+
+    asyncio.run(_reset_server())
+    url = f"postgresql+asyncpg://{USER}:{PW}@{HOST}:{PORT}/{META}"
+
+    async def run():
+        engine = create_async_engine(url)
+        try:
+            async with engine.begin() as c:
+                await c.execute(text("CREATE TABLE ledger_t (name text PRIMARY KEY)"))
+            original = AsyncSession(engine)
+            await original.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": locks.ADVISORY_KEY})
+            await original.execute(text("INSERT INTO ledger_t VALUES ('blog')"))
+
+            async def finish_later():  # 느린 디스크의 COMMIT 처럼 늦게 끝난다
+                await asyncio.sleep(1.0)
+                await (original.commit() if finish == "commit" else original.rollback())
+                await original.close()
+
+            t = asyncio.create_task(finish_later())
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            async with AsyncSession(engine) as check:
+                await ledger._wait_original_finished(check)
+                saved = await check.scalar(text("SELECT count(*) FROM ledger_t WHERE name = 'blog'"))
+                await check.rollback()
+            await t
+            return saved, loop.time() - started
+        finally:
+            await engine.dispose()
+
+    saved, waited = asyncio.run(run())
+    assert waited >= 0.9  # 끝나기 전에 확인하지 않았다
+    assert saved == (1 if finish == "commit" else 0)

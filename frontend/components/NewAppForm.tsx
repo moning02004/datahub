@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { AppCreated, BucketSpec, Engine } from "@/lib/types";
 import { IconBucket, IconCheck, IconDb, IconKey } from "./Icons";
+import { fmtMs, OpSteps, useOpProgress } from "./OpProgress";
 import SecretBlock from "./SecretBlock";
 
 const NAME_RE = /^[a-z][a-z0-9-]{1,31}$/;
@@ -20,6 +21,7 @@ export default function NewAppForm() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AppCreated | null>(null);
+  const progress = useOpProgress();
 
   const valid = NAME_RE.test(name);
   const n = valid ? name : "앱이름";
@@ -41,7 +43,7 @@ export default function NewAppForm() {
     setBusy(true);
     setError(null);
     try {
-      setResult(await api.createApp({
+      setResult(await progress.run((opId) => api.createApp({
         name,
         db_engine: useDb ? engine : null,
         buckets: [
@@ -51,7 +53,7 @@ export default function NewAppForm() {
         issue_bucket_key: useBucket && issueKey,
         volume_quota_gb: null,
         volume_client: null,
-      }));
+      }, opId)));
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
@@ -71,6 +73,10 @@ export default function NewAppForm() {
         </ul>
         {result.credentials.notes.map((x) => <div key={x} className="notice notice-warn">{x}</div>)}
         <SecretBlock env={result.credentials.env} />
+        <details>
+          <summary className="small muted" style={{ cursor: "pointer" }}>만든 과정 · 총 {fmtMs(progress.elapsed)}</summary>
+          <div style={{ marginTop: 12 }}><OpSteps steps={progress.steps} running={false} elapsed={progress.elapsed} /></div>
+        </details>
         <div className="inline" style={{ justifyContent: "flex-end" }}>
           <Link href={`/apps/${result.name}`} className="btn btn-primary">앱으로 이동</Link>
         </div>
@@ -138,6 +144,12 @@ export default function NewAppForm() {
               <div style={{ minWidth: 0 }}><div className="small" style={{ fontWeight: 600 }}>{p.title}</div><div className="xs muted mono" style={{ wordBreak: "break-all" }}>{p.detail}</div></div>
             </div>
           ))}
+          {(busy || progress.steps.length > 0) && (
+            <div className="stack" style={{ gap: 8, borderTop: "1px solid var(--line)", paddingTop: 14 }}>
+              <h3>진행 상황</h3>
+              <OpSteps steps={progress.steps} running={progress.running} elapsed={progress.elapsed} />
+            </div>
+          )}
           {error && <div className="notice notice-danger" role="alert">{error}</div>}
         </div>
       </aside>

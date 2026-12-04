@@ -11,8 +11,12 @@ def _engine_kwargs(url: str) -> dict:
     kw: dict = {"pool_pre_ping": True}
     if url.startswith("postgresql+asyncpg"):
         # timeout: 접속(TCP+인증), command_timeout: 문장 하나(pre-ping 포함), pool_timeout: 풀이 꽉 찼을 때 기다리는 시간
+        # synchronous_commit=off: 장부 COMMIT 이 WAL fsync 를 기다리지 않는다. 느린 디스크(HDD)에서 COMMIT 하나가
+        # 10초를 넘겨 시간 초과 → 방금 만든 리소스를 지우던 문제. 서버가 갑자기 꺼지면 마지막 1초 미만의 장부 기록을
+        # 잃을 수 있지만 깨지지는 않는다 (장부는 원본이 아니다 — 실제 상태는 각 서비스). 이 연결에만 적용, 앱 DB 는 그대로
         kw |= {"pool_timeout": s.console_db_timeout,
-               "connect_args": {"timeout": s.console_db_timeout, "command_timeout": s.console_db_command_timeout}}
+               "connect_args": {"timeout": s.console_db_timeout, "command_timeout": s.console_db_command_timeout,
+                                "server_settings": {"synchronous_commit": "off"}}}
     return kw
 
 

@@ -245,3 +245,19 @@ td.actions { width: 1%; text-align: right; padding-top: 8px; padding-bottom: 8px
 .seg label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
 .grant-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .grant-row:last-child { border-bottom: 0; }
+
+/* 진행 단계 (components/OpProgress.tsx): 생성 작업을 기다리는 동안 단계와 걸린 시간 */
+.op-steps { display: flex; flex-direction: column; gap: 8px; }
+.op-steps ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.op-step { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text2); }
+.op-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.op-ms { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.op-icon { width: 18px; height: 18px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%; background: var(--sunken); }
+.op-ok .op-icon { color: var(--ok); background: var(--ok-bg); }
+.op-failed .op-icon { color: var(--danger); background: var(--danger-bg); }
+.op-failed .op-label { color: var(--danger); }
+.op-running .op-label { color: var(--text); font-weight: 600; }
+.op-slow .op-ms { color: var(--warn); font-weight: 600; }
+.op-spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line2); border-top-color: var(--accent); animation: op-spin .8s linear infinite; }
+@keyframes op-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .op-spinner { animation-duration: 2.4s; } }

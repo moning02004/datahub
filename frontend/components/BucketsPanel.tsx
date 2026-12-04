@@ -8,6 +8,7 @@ import { bytes, measured, when } from "@/lib/format";
 import type { Bucket, BucketAccess, ObjectEntry, Presigned } from "@/lib/types";
 import Dialog from "./Dialog";
 import { IconCheck, IconCopy, IconFolder, IconGlobe, IconLink, IconLock, IconPlus } from "./Icons";
+import { OpSteps, useOpProgress } from "./OpProgress";
 import RowMenu from "./RowMenu";
 
 const SUFFIX_RE = /^[a-z0-9]([a-z0-9-]{0,19}[a-z0-9])?$/;
@@ -22,7 +23,6 @@ const errText = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
 type Modal = { kind: "add" } | { kind: "presign"; bucket: string } | null;
 
 export default function BucketsPanel({ app, buckets }: { app: string; buckets: Bucket[] }) {
-  const router = useRouter();
   const [modal, setModal] = useState<Modal>(null);
   const close = () => setModal(null);
 
@@ -70,13 +70,16 @@ export default function BucketsPanel({ app, buckets }: { app: string; buckets: B
         </div>
       )}
 
-      {modal?.kind === "add" && <AddBucketDialog app={app} onClose={close} onDone={() => { setModal(null); router.refresh(); }} />}
+      {modal?.kind === "add" && <AddBucketDialog app={app} onClose={close} />}
       {modal?.kind === "presign" && <PresignDialog app={app} bucket={modal.bucket} onClose={close} />}
     </section>
   );
 }
 
-function AddBucketDialog({ app, onClose, onDone }: { app: string; onClose: () => void; onDone: () => void }) {
+function AddBucketDialog({ app, onClose }: { app: string; onClose: () => void }) {
+  const router = useRouter();
+  const progress = useOpProgress();
+  const [done, setDone] = useState(false);
   const [suffix, setSuffix] = useState("");
   const [access, setAccess] = useState<BucketAccess>("private");
   const [versioning, setVersioning] = useState(false);
@@ -88,20 +91,27 @@ function AddBucketDialog({ app, onClose, onDone }: { app: string; onClose: () =>
     setBusy(true);
     setError(null);
     try {
-      await api.addBucket(app, { suffix, access, versioning });
-      onDone();
+      await progress.run((opId) => api.addBucket(app, { suffix, access, versioning }, opId));
+      setDone(true);
+      progress.refreshPage(router); // 목록은 뒤에서 갱신, 대화상자는 단계를 보여 준 채로 둔다
     } catch (e) {
       setError(errText(e));
+    } finally {
       setBusy(false);
     }
   }
 
   return (
     <Dialog open onClose={onClose} busy={busy} title="버킷 추가"
-      footer={<>
+      footer={done ? (
+        <button type="button" className="btn btn-primary" onClick={onClose}>닫기</button>
+      ) : <>
         <button type="button" className="btn" onClick={onClose} disabled={busy}>취소</button>
         <button type="button" className="btn btn-primary" disabled={!valid || busy} onClick={submit}>{busy ? "만드는 중…" : "만들기"}</button>
       </>}>
+      {done ? (
+        <div className="notice notice-ok"><span><span className="mono">{app}-{suffix}</span> 을(를) 만들었어요.</span></div>
+      ) : <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0, minWidth: 0, gap: 16 }} className="stack">
       <label className="field">
         <span>이름</span>
         <div className="prefix-input"><span>{app}-</span><input type="text" value={suffix} onChange={(e) => setSuffix(e.target.value.trim())} placeholder="media, backups…" autoComplete="off" autoFocus /></div>
@@ -118,6 +128,8 @@ function AddBucketDialog({ app, onClose, onDone }: { app: string; onClose: () =>
         </div>
       </div>
       <label className="inline" style={{ gap: 10 }}><input type="checkbox" checked={versioning} onChange={(e) => setVersioning(e.target.checked)} /> 버저닝 <span className="hint">덮어쓰거나 지운 파일 되살리기</span></label>
+      </fieldset>}
+      <OpSteps steps={progress.steps} running={progress.running} elapsed={progress.elapsed} />
       {error && <div className="notice notice-danger" role="alert">{error}</div>}
     </Dialog>
   );

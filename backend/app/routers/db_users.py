@@ -5,7 +5,7 @@
 - 비밀번호는 응답에 한 번만.
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -16,7 +16,7 @@ from ..db import get_session
 from ..deps import current_actor
 from ..models import App, Database, DbGrant, DbUser
 from ..schemas import DatabaseCreate, DatabaseOut, DbUserCreate, DbUserSecret, GrantIn, GrantsUpdate
-from ..services import locks, mysql_admin, naming, pg_admin
+from ..services import ledger, locks, mysql_admin, naming, pg_admin, progress
 from ..services.errors import ResourceExists
 
 router = APIRouter(prefix="/apps/{name}")
@@ -98,8 +98,10 @@ async def _revoke(engine: str, app_name: str, user: str, host: str | None, db: s
 
 @router.post("/databases", response_model=DatabaseOut, status_code=201)
 async def add_database(
-    name: str, body: DatabaseCreate, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)
+    name: str, body: DatabaseCreate, request: Request,
+    session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
 ):
+    op = progress.begin(request)
     async with locks.provisioning(session):
         app = await _app(session, name)
         # commit 실패 후엔 ORM 속성 접근이 PendingRollbackError → except 에서 쓸 값은 try 전에 꺼낸다
@@ -121,31 +123,50 @@ async def add_database(
             database = Database(app_id=app.id, name=db)
             session.add(database)
             session.add(DbGrant(user=owner, database=database, role="owner"))
-            audit.add(session, actor, "database.create", db, app=app_name, engine=engine)
-            await session.commit()
+            audit.add(session, actor, "database.create", db, app=app_name, engine=engine, steps=op.summary())
+            async with op.step("장부에 저장 (commit)"):
+                await ledger.commit_verified(session, lambda c: _db_saved(db, c), f"database {db}")
         except Exception as e:
-            if created:
+            unknown = isinstance(e, ledger.CommitUnknown)
+            if created and not unknown:  # 저장 결과를 모르면 지우지 않는다 (services/ledger.py)
                 try:
-                    await (pg_admin.drop_database(db) if engine == "postgres" else mysql_admin.drop_database(db))
+                    async with op.step(f"되돌리기: DB {db} 삭제"):
+                        await (pg_admin.drop_database(db) if engine == "postgres" else mysql_admin.drop_database(db))
                 except Exception:
                     pass
             await session.rollback()
-            await audit.record(session, actor, "database.create", db, ok=False, error=str(e), app=app_name)
+            await audit.record(session, actor, "database.create", db, ok=False, error=str(e), app=app_name,
+                               steps=op.summary(), **({"leftover": [f"{engine} database {db}"]} if unknown else {}))
+            if unknown:
+                raise HTTPException(503, f"장부 저장 결과를 확인하지 못했어요. DB {db} 은(는) 지우지 않았어요 "
+                                         "— 목록에 보이면 정상이에요") from e
             if isinstance(e, ResourceExists):
                 raise HTTPException(409, str(e)) from e
             raise HTTPException(500, "데이터베이스 생성 실패 (정리함, 원인은 감사 로그에 있어요)") from e
-    return DatabaseOut(name=db, created_at=database.created_at, bytes=None, primary=False)
+    # commit 결과 불명 → 확인 후 성공이면 database 는 rollback 으로 만료됐다 → 다시 읽는다
+    saved = await session.scalar(select(Database).where(Database.name == db))
+    return DatabaseOut(name=db, created_at=saved.created_at, bytes=None, primary=False)
+
+
+async def _db_saved(db: str, s: AsyncSession) -> bool:
+    return await s.scalar(select(Database.id).where(Database.name == db)) is not None
+
+
+async def _user_saved(app_id: int, user: str, s: AsyncSession) -> bool:
+    return await s.scalar(select(DbUser.id).where(DbUser.app_id == app_id, DbUser.username == user)) is not None
 
 
 # ------------------------------------------------------------------ 계정
 
 @router.post("/db-users", response_model=DbUserSecret, status_code=201)
 async def add_user(
-    name: str, body: DbUserCreate, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)
+    name: str, body: DbUserCreate, request: Request,
+    session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
 ):
+    op = progress.begin(request)
     async with locks.provisioning(session):
         app = await _app(session, name)
-        app_name, engine = app.name, app.db_engine  # except 에서 ORM 속성을 건드리지 않게 (위 add_database 참고)
+        app_id, app_name, engine = app.id, app.name, app.db_engine  # except 에서 ORM 속성을 건드리지 않게 (위 add_database 참고)
         try:
             user = naming.db_user_name(app_name, body.suffix)
         except ValueError as e:
@@ -159,30 +180,41 @@ async def add_user(
         done: list[str] = []
         login = False
         try:
-            if engine == "postgres":
-                await pg_admin.create_login(user, pw)
-            else:
-                await mysql_admin.create_login(user, pw, host)
+            async with op.step(f"계정 {user} 만들기"):
+                if engine == "postgres":
+                    await pg_admin.create_login(user, pw)
+                else:
+                    await mysql_admin.create_login(user, pw, host)
             login = True
             for db, role in wanted.items():
-                await _grant(engine, app_name, user, host, db, role)
+                async with op.step(f"{db} 권한 주기 ({role})"):
+                    await _grant(engine, app_name, user, host, db, role)
                 done.append(db)
             u = DbUser(app_id=app.id, username=user, host_pattern=host, role="user")
             dbs = {d.name: d for d in app.databases}
             u.grants = [DbGrant(database=dbs[db], role=role) for db, role in wanted.items()]
             session.add(u)
-            audit.add(session, actor, "dbuser.create", user, app=app_name, grants=wanted)
-            await session.commit()
+            audit.add(session, actor, "dbuser.create", user, app=app_name, grants=wanted, steps=op.summary())
+            async with op.step("장부에 저장 (commit)"):
+                await ledger.commit_verified(session, lambda c: _user_saved(app_id, user, c), f"db user {user}")
         except Exception as e:
-            try:  # rollback(잠금 해제) 전에 정리
-                for db in reversed(done):
-                    await _revoke(engine, app_name, user, host, db)
-                if login:
-                    await (pg_admin.drop_login(user) if engine == "postgres" else mysql_admin.drop_login(user, host))
-            except Exception:
-                pass
+            unknown = isinstance(e, ledger.CommitUnknown)
+            if not unknown:  # 저장 결과를 모르면 지우지 않는다 (services/ledger.py)
+                try:  # rollback(잠금 해제) 전에 정리
+                    async with op.step(f"되돌리기: 계정 {user}"):
+                        for db in reversed(done):
+                            await _revoke(engine, app_name, user, host, db)
+                        if login:
+                            await (pg_admin.drop_login(user) if engine == "postgres"
+                                   else mysql_admin.drop_login(user, host))
+                except Exception:
+                    pass
             await session.rollback()
-            await audit.record(session, actor, "dbuser.create", user, ok=False, error=str(e), app=app_name)
+            await audit.record(session, actor, "dbuser.create", user, ok=False, error=str(e), app=app_name,
+                               steps=op.summary(), **({"leftover": [f"{engine} user {user}"]} if unknown else {}))
+            if unknown:
+                raise HTTPException(503, f"장부 저장 결과를 확인하지 못했어요. 계정 {user} 은(는) 지우지 않았어요 "
+                                         "— 목록에 보이면 정상이에요 (비밀번호는 재발급하세요)") from e
             if isinstance(e, ResourceExists):
                 raise HTTPException(409, str(e)) from e
             raise HTTPException(500, "계정 생성 실패 (정리함, 원인은 감사 로그에 있어요)") from e

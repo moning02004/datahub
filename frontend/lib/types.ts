@@ -104,3 +104,8 @@ export interface BucketListItem { name: string; app: string | null; access: Buck
 export interface Browse { bucket: string; prefix: string; prefixes: string[]; objects: ObjectEntry[]; next_token: string | null }
 
 export interface GrantIn { database: string; role: GrantRole }
+
+/** 생성 작업의 진행 단계 (backend schemas.OpProgressOut, services/progress.py). 비밀번호·시크릿은 담지 않는다 */
+export type OpStatus = "running" | "ok" | "failed";
+export interface OpStep { label: string; status: OpStatus; ms: number }
+export interface OpProgress { steps: OpStep[]; elapsed_ms: number }

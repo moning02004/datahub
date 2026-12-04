@@ -2,7 +2,7 @@ import asyncio
 import logging
 import time
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
@@ -19,7 +19,7 @@ from ..schemas import (
     DbGrantOut,
     DbUserOut,
 )
-from ..services import fs, locks, mysql_admin, naming, pg_admin, s3_admin
+from ..services import fs, ledger, locks, mysql_admin, naming, pg_admin, progress, s3_admin
 from ..services.errors import ResourceExists
 from ..services.limits import gather_limited, measure
 
@@ -144,8 +144,10 @@ async def get_app(name: str, session: AsyncSession = Depends(get_session)):
 
 @router.post("", response_model=AppCreated, status_code=201)
 async def create_app(
-    body: AppCreate, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)
+    body: AppCreate, request: Request, session: AsyncSession = Depends(get_session),
+    actor: str = Depends(current_actor),
 ):
+    op = progress.begin(request)  # 화면이 X-Console-Op 로 진행 단계를 폴링한다
     try:  # 형식은 스키마가 이미 검사. 여기선 예약어(console, postgres, xn-- …)·S3 금지 버킷 이름
         name = naming.check_new_app_name(body.name)
         for b in body.buckets:
@@ -157,15 +159,20 @@ async def create_app(
         raise HTTPException(422, "버킷 이름이 겹쳐요")
     # 같은 이름 동시 등록 방지: 장부 확인 → 생성 → commit 을 한 줄로 (진 요청이 이긴 요청의 리소스를 지우지 않게)
     async with locks.provisioning(session):
-        return await _create_app(session, actor, name, body)
+        return await _create_app(session, actor, name, body, op)
 
 
-async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCreate) -> AppCreated:
+async def _app_saved(name: str, s: AsyncSession) -> bool:
+    return await s.scalar(select(App.id).where(App.name == name)) is not None
+
+
+async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCreate, op: progress.Op) -> AppCreated:
     s = get_settings()
-    if await session.scalar(select(App).where(App.name == name)):
-        raise HTTPException(409, "app already exists")
-    if body.db_engine and await session.scalar(select(Database).where(Database.name == naming.db_name(name))):
-        raise HTTPException(409, f"같은 이름의 데이터베이스({naming.db_name(name)})가 이미 있어요")
+    async with op.step("장부에서 같은 이름 확인"):
+        if await session.scalar(select(App).where(App.name == name)):
+            raise HTTPException(409, "app already exists")
+        if body.db_engine and await session.scalar(select(Database).where(Database.name == naming.db_name(name))):
+            raise HTTPException(409, f"같은 이름의 데이터베이스({naming.db_name(name)})가 이미 있어요")
 
     created: list[str] = []
     undo: list[tuple[str, object]] = []  # 실패 시 역순 실행할 (리소스 이름, 정리 작업)
@@ -197,10 +204,12 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
         first = {"private": True, "public": True}
         for spec in body.buckets:
             bucket = naming.bucket_name(name, spec.suffix)
-            await run_in_threadpool(s3_admin.create_bucket, bucket, spec.versioning)
+            async with op.step(f"버킷 {bucket} 만들기"):
+                await run_in_threadpool(s3_admin.create_bucket, bucket, spec.versioning)
             undo.append((f"bucket {bucket}", lambda bucket=bucket: run_in_threadpool(s3_admin.delete_bucket, bucket)))
             if spec.access == "public":
-                await run_in_threadpool(s3_admin.set_public_read, bucket, True)
+                async with op.step(f"버킷 {bucket} 공개 읽기 정책 걸기"):
+                    await run_in_threadpool(s3_admin.set_public_read, bucket, True)
             app.buckets.append(Bucket(name=bucket, access=spec.access, versioning=spec.versioning))
             created.append(f"bucket {bucket} ({'공개 읽기' if spec.access == 'public' else '비공개'})")
             # 같은 종류의 첫 버킷은 짧은 이름, 나머지는 S3_BUCKET_<용도>
@@ -215,7 +224,8 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
             env = env | {"S3_ENDPOINT": s.s3_public_url, "S3_REGION": s.s3_region}
             if body.issue_bucket_key:
                 buckets = [b.name for b in app.buckets]
-                key_id, secret = await run_in_threadpool(s3_admin.issue_bucket_key, buckets, f"{name}-app", "rw")
+                async with op.step("앱 전용 액세스 키 발급"):
+                    key_id, secret = await run_in_threadpool(s3_admin.issue_bucket_key, buckets, f"{name}-app", "rw")
                 undo.append((f"access key {key_id}",
                              lambda key_id=key_id: run_in_threadpool(s3_admin.revoke_key, key_id)))
                 env |= {"S3_ACCESS_KEY_ID": key_id, "S3_SECRET_ACCESS_KEY": secret}
@@ -227,22 +237,31 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
 
         session.add(app)
         # 감사 로그를 앱 행과 같은 트랜잭션으로: commit 이 성공하면 둘 다, 실패하면 둘 다 없음(→ undo)
-        audit.add(session, actor, "app.create", name, created=created)
-        await session.commit()
+        audit.add(session, actor, "app.create", name, created=created, steps=op.summary())
+        async with op.step("장부에 저장 (commit)"):
+            # 결과를 모르는 실패(시간 초과·연결 끊김)면 실제로 저장됐는지 다시 확인 → 저장됐으면 성공 (services/ledger.py)
+            await ledger.commit_verified(session, lambda c: _app_saved(name, c), f"app {name}")
     except Exception as e:
         # 외부 리소스 정리는 rollback 전에 (rollback 하면 프로비저닝 잠금(advisory xact lock)이 풀린다)
         rolled_back, leftover = [], list(getattr(e, "leftover", []))  # 서비스 함수가 스스로 못 지운 것
-        for label, fn in reversed(undo):
-            try:
-                await fn()
-                rolled_back.append(label)
-            except Exception:  # noqa: BLE001
-                log.exception("app.create undo failed: %s", label)
-                leftover.append(label)
+        if isinstance(e, ledger.CommitUnknown):
+            # 장부에 저장됐을 수도 있다 → 지우면 "장부엔 있는데 리소스는 없는" 앱이 된다. 남겨 두고 알린다
+            leftover += [label for label, _ in undo]
+        else:
+            for label, fn in reversed(undo):
+                try:
+                    async with op.step(f"되돌리기: {label}"):
+                        await fn()
+                    rolled_back.append(label)
+                except Exception:  # noqa: BLE001
+                    log.exception("app.create undo failed: %s", label)
+                    leftover.append(label)
         await session.rollback()
         await audit.record(session, actor, "app.create", name, ok=False, error=str(e),
-                           rolled_back=rolled_back, leftover=leftover)
-        if isinstance(e, ResourceExists):
+                           rolled_back=rolled_back, leftover=leftover, steps=op.summary())
+        if isinstance(e, ledger.CommitUnknown):
+            status, msg = 503, "장부 저장 결과를 확인하지 못했어요. 만든 리소스는 지우지 않았어요 — 앱 목록에 보이면 정상이에요"
+        elif isinstance(e, ResourceExists):
             status, msg = 409, str(e)
         elif isinstance(e, IntegrityError) and _is_unique_violation(e):  # 다른 경로(DB·버킷 추가)와 이름이 겹침
             status, msg = 409, "같은 이름의 리소스가 이미 장부에 있어요"

@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import type {
   AppCreate, AppCreated, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
-  DbUserSecret, KeyCreate, KeyCreated, KeyItem, Me, ObjectEntry, Overview, PresignRequest, Presigned, RestoreJob,
+  DbUserSecret, KeyCreate, KeyCreated, KeyItem, Me, ObjectEntry, OpProgress, Overview, PresignRequest, Presigned, RestoreJob,
   RestoreMode,
 } from "./types";
 
@@ -40,6 +40,8 @@ async function req<T>(path: string, init?: RequestInit & { noRedirect?: boolean 
 
 const enc = encodeURIComponent;
 const post = (body?: unknown): RequestInit => ({ method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+/** 생성 요청에 진행 단계 ID 를 붙인다 → 기다리는 동안 api.op(id) 로 폴링 (components/OpProgress.tsx) */
+const withOp = (init: RequestInit, opId?: string): RequestInit => (opId ? { ...init, headers: { "x-console-op": opId } } : init);
 
 export const api = {
   login: (username: string, password: string) => req<Me>("/auth/login", { ...post({ username, password }), noRedirect: true }),
@@ -51,7 +53,8 @@ export const api = {
   overview: () => req<Overview>("/overview"),
   apps: () => req<AppOut[]>("/apps"),
   app: (name: string) => req<AppDetail>(`/apps/${enc(name)}`),
-  createApp: (body: AppCreate) => req<AppCreated>("/apps", post(body)),
+  createApp: (body: AppCreate, opId?: string) => req<AppCreated>("/apps", withOp(post(body), opId)),
+  op: (id: string) => req<OpProgress>(`/ops/${enc(id)}`),
 
   databases: () => req<DatabaseItem[]>("/databases"),
   buckets: () => req<BucketListItem[]>("/buckets"),
@@ -62,7 +65,8 @@ export const api = {
     return req<AuditEntry[]>(`/audit?${p}`);
   },
 
-  addDatabase: (app: string, suffix: string) => req<AppDatabase>(`/apps/${enc(app)}/databases`, post({ suffix })),
+  addDatabase: (app: string, suffix: string, opId?: string) =>
+    req<AppDatabase>(`/apps/${enc(app)}/databases`, withOp(post({ suffix }), opId)),
   addDbUser: (app: string, suffix: string, grants: GrantIn[]) => req<DbUserSecret>(`/apps/${enc(app)}/db-users`, post({ suffix, grants })),
   setGrants: (app: string, user: string, grants: GrantIn[]) =>
     req<void>(`/apps/${enc(app)}/db-users/${enc(user)}/grants`, { method: "PUT", body: JSON.stringify({ grants }) }),
@@ -72,7 +76,7 @@ export const api = {
   issueKey: (app: string, body: KeyCreate) => req<KeyCreated>(`/apps/${enc(app)}/keys`, post(body)),
   revokeKey: (app: string, ak: string) => req<void>(`/apps/${enc(app)}/keys/${enc(ak)}`, { method: "DELETE" }),
 
-  addBucket: (app: string, spec: BucketSpec) => req<Bucket>(`/apps/${enc(app)}/buckets`, post(spec)),
+  addBucket: (app: string, spec: BucketSpec, opId?: string) => req<Bucket>(`/apps/${enc(app)}/buckets`, withOp(post(spec), opId)),
   bucketObjects: (app: string, bucket: string, prefix = "") =>
     req<ObjectEntry[]>(`/apps/${enc(app)}/buckets/${enc(bucket)}/objects?prefix=${enc(prefix)}`),
   browse: (app: string, bucket: string, prefix = "", token?: string) => {
