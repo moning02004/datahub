@@ -23,6 +23,7 @@ from botocore.credentials import Credentials
 from botocore.exceptions import ClientError
 
 from ..config import get_settings
+from .errors import ResourceExists
 
 
 @lru_cache
@@ -85,7 +86,26 @@ def bucket_usage(bucket: str, deadline: float | None = None) -> tuple[int, int]:
     return size, count
 
 
+def bucket_exists(bucket: str) -> bool:
+    """버킷이 이미 있으면 True (남의 소유라 403 이어도 True)."""
+    try:
+        client().head_bucket(Bucket=bucket)
+        return True
+    except ClientError as e:
+        code = str(e.response.get("Error", {}).get("Code"))
+        if code in ("404", "NoSuchBucket", "NotFound"):
+            return False
+        if code in ("403", "AccessDenied", "Forbidden"):
+            return True
+        raise
+
+
 def create_bucket(bucket: str, versioning: bool = False) -> None:
+    """새 버킷. 이미 있으면 ResourceExists — RustFS 는 내 버킷의 CreateBucket 을 성공 처리하므로
+    먼저 확인하지 않으면 남의(다른 앱의) 버킷을 내가 만든 것으로 알고 실패 시 지워 버린다.
+    (확인과 생성 사이의 경쟁은 locks.provisioning 이 막는다)"""
+    if bucket_exists(bucket):
+        raise ResourceExists(f"버킷 {bucket} 이(가) 이미 있어요")
     client().create_bucket(Bucket=bucket)
     if versioning:
         client().put_bucket_versioning(Bucket=bucket, VersioningConfiguration={"Status": "Enabled"})

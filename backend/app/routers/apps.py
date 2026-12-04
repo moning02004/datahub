@@ -3,6 +3,7 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
@@ -17,7 +18,8 @@ from ..schemas import (
     DbGrantOut,
     DbUserOut,
 )
-from ..services import fs, mysql_admin, naming, pg_admin, s3_admin
+from ..services import fs, locks, mysql_admin, naming, pg_admin, s3_admin
+from ..services.errors import ResourceExists
 from ..services.limits import gather_limited, measure
 
 router = APIRouter(prefix="/apps")
@@ -124,15 +126,21 @@ async def get_app(name: str, session: AsyncSession = Depends(get_session)):
 async def create_app(
     body: AppCreate, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)
 ):
-    s = get_settings()
     name = naming.validate_name(body.name)
+    suffixes = [b.suffix for b in body.buckets]
+    if len(set(suffixes)) != len(suffixes):
+        raise HTTPException(422, "버킷 이름이 겹쳐요")
+    # 같은 이름 동시 등록 방지: 장부 확인 → 생성 → commit 을 한 줄로 (진 요청이 이긴 요청의 리소스를 지우지 않게)
+    async with locks.provisioning(session):
+        return await _create_app(session, actor, name, body)
+
+
+async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCreate) -> AppCreated:
+    s = get_settings()
     if await session.scalar(select(App).where(App.name == name)):
         raise HTTPException(409, "app already exists")
     if body.db_engine and await session.scalar(select(Database).where(Database.name == naming.db_name(name))):
         raise HTTPException(409, f"같은 이름의 데이터베이스({naming.db_name(name)})가 이미 있어요")
-    suffixes = [b.suffix for b in body.buckets]
-    if len(set(suffixes)) != len(suffixes):
-        raise HTTPException(422, "버킷 이름이 겹쳐요")
 
     created: list[str] = []
     undo: list = []  # 실패 시 역순 실행할 정리 작업
@@ -193,13 +201,18 @@ async def create_app(
         session.add(app)
         await session.commit()
     except Exception as e:
-        await session.rollback()
+        # 외부 리소스 정리는 rollback 전에 (rollback 하면 프로비저닝 잠금(advisory xact lock)이 풀린다)
         for fn in reversed(undo):
             try:
                 await fn()
             except Exception:
                 pass
+        await session.rollback()
         await audit.record(session, actor, "app.create", name, ok=False, error=str(e), rolled_back=created)
+        if isinstance(e, ResourceExists):
+            raise HTTPException(409, str(e)) from e
+        if isinstance(e, IntegrityError):  # 다른 경로(DB·버킷 추가)와 이름이 겹침
+            raise HTTPException(409, "같은 이름의 리소스가 이미 장부에 있어요") from e
         raise HTTPException(500, f"provisioning failed and was rolled back: {e}") from e
 
     await audit.record(session, actor, "app.create", name, created=created)

@@ -16,7 +16,7 @@ from ..db import get_session
 from ..deps import current_actor
 from ..models import App, Database, DbGrant, DbUser
 from ..schemas import DatabaseCreate, DatabaseOut, DbUserCreate, DbUserSecret, GrantIn, GrantsUpdate
-from ..services import mysql_admin, naming, pg_admin
+from ..services import locks, mysql_admin, naming, pg_admin
 
 router = APIRouter(prefix="/apps/{name}")
 
@@ -98,35 +98,36 @@ async def _revoke(app: App, user: str, host: str | None, db: str) -> None:
 async def add_database(
     name: str, body: DatabaseCreate, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)
 ):
-    app = await _app(session, name)
-    db = naming.extra_db_name(app.name, body.suffix)
-    if len(db) > 63:
-        raise HTTPException(422, "DB 이름이 너무 길어요. 용도를 더 짧게 지어 주세요")
-    if await session.scalar(select(Database).where(Database.name == db)):
-        raise HTTPException(409, "같은 이름의 데이터베이스가 있어요")
-    owner = next(u for u in app.db_users if u.role == "owner")
-    created = False
-    try:
-        if app.db_engine == "postgres":
-            await pg_admin.create_owned_database(db, owner.username)
-        else:
-            await mysql_admin.create_owned_database(db, owner.username, _host(app, owner))
-        created = True
-        database = Database(app_id=app.id, name=db)
-        session.add(database)
-        session.add(DbGrant(user=owner, database=database, role="owner"))
-        await session.commit()
-    except Exception as e:
-        app_name, engine = app.name, app.db_engine  # rollback 하면 ORM 객체가 만료되므로 먼저 꺼낸다
-        if created:
-            try:
-                await (pg_admin.drop_database(db) if engine == "postgres" else mysql_admin.drop_database(db))
-            except Exception:
-                pass
-        await session.rollback()
-        await audit.record(session, actor, "database.create", db, ok=False, error=str(e), app=app_name)
-        raise HTTPException(500, f"데이터베이스 생성 실패 (정리함): {e}") from e
-    await audit.record(session, actor, "database.create", db, app=app.name, engine=app.db_engine)
+    async with locks.provisioning(session):
+        app = await _app(session, name)
+        db = naming.extra_db_name(app.name, body.suffix)
+        if len(db) > 63:
+            raise HTTPException(422, "DB 이름이 너무 길어요. 용도를 더 짧게 지어 주세요")
+        if await session.scalar(select(Database).where(Database.name == db)):
+            raise HTTPException(409, "같은 이름의 데이터베이스가 있어요")
+        owner = next(u for u in app.db_users if u.role == "owner")
+        created = False
+        try:
+            if app.db_engine == "postgres":
+                await pg_admin.create_owned_database(db, owner.username)
+            else:
+                await mysql_admin.create_owned_database(db, owner.username, _host(app, owner))
+            created = True
+            database = Database(app_id=app.id, name=db)
+            session.add(database)
+            session.add(DbGrant(user=owner, database=database, role="owner"))
+            await session.commit()
+        except Exception as e:
+            app_name, engine = app.name, app.db_engine  # rollback 하면 ORM 객체가 만료되므로 먼저 꺼낸다
+            if created:
+                try:
+                    await (pg_admin.drop_database(db) if engine == "postgres" else mysql_admin.drop_database(db))
+                except Exception:
+                    pass
+            await session.rollback()
+            await audit.record(session, actor, "database.create", db, ok=False, error=str(e), app=app_name)
+            raise HTTPException(500, f"데이터베이스 생성 실패 (정리함): {e}") from e
+        await audit.record(session, actor, "database.create", db, app=app.name, engine=app.db_engine)
     return DatabaseOut(name=db, created_at=database.created_at, bytes=None, primary=False)
 
 
@@ -136,45 +137,46 @@ async def add_database(
 async def add_user(
     name: str, body: DbUserCreate, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)
 ):
-    app = await _app(session, name)
-    try:
-        user = naming.db_user_name(app.name, body.suffix)
-    except ValueError as e:
-        raise HTTPException(422, str(e)) from e
-    if any(u.username == user for u in app.db_users):
-        raise HTTPException(409, "이미 있는 계정이에요")
-    wanted = _resolve(app, body.grants)
-    host = _host(app) if app.db_engine == "mysql" else None
-    pw = naming.new_password()
-    done: list[str] = []
-    login = False
-    try:
-        if app.db_engine == "postgres":
-            await pg_admin.create_login(user, pw)
-        else:
-            await mysql_admin.create_login(user, pw, host)
-        login = True
-        for db, role in wanted.items():
-            await _grant(app, user, host, db, role)
-            done.append(db)
-        u = DbUser(app_id=app.id, username=user, host_pattern=host, role="user")
-        dbs = {d.name: d for d in app.databases}
-        u.grants = [DbGrant(database=dbs[db], role=role) for db, role in wanted.items()]
-        session.add(u)
-        await session.commit()
-    except Exception as e:
-        app_name = app.name
-        try:  # rollback 전에 정리 (rollback 하면 app 객체가 만료된다)
-            for db in reversed(done):
-                await _revoke(app, user, host, db)
-            if login:
-                await (pg_admin.drop_login(user) if app.db_engine == "postgres" else mysql_admin.drop_login(user, host))
-        except Exception:
-            pass
-        await session.rollback()
-        await audit.record(session, actor, "dbuser.create", user, ok=False, error=str(e), app=app_name)
-        raise HTTPException(500, f"계정 생성 실패 (정리함): {e}") from e
-    await audit.record(session, actor, "dbuser.create", user, app=app.name, grants=wanted)
+    async with locks.provisioning(session):
+        app = await _app(session, name)
+        try:
+            user = naming.db_user_name(app.name, body.suffix)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        if any(u.username == user for u in app.db_users):
+            raise HTTPException(409, "이미 있는 계정이에요")
+        wanted = _resolve(app, body.grants)
+        host = _host(app) if app.db_engine == "mysql" else None
+        pw = naming.new_password()
+        done: list[str] = []
+        login = False
+        try:
+            if app.db_engine == "postgres":
+                await pg_admin.create_login(user, pw)
+            else:
+                await mysql_admin.create_login(user, pw, host)
+            login = True
+            for db, role in wanted.items():
+                await _grant(app, user, host, db, role)
+                done.append(db)
+            u = DbUser(app_id=app.id, username=user, host_pattern=host, role="user")
+            dbs = {d.name: d for d in app.databases}
+            u.grants = [DbGrant(database=dbs[db], role=role) for db, role in wanted.items()]
+            session.add(u)
+            await session.commit()
+        except Exception as e:
+            app_name = app.name
+            try:  # rollback 전에 정리 (rollback 하면 app 객체가 만료된다)
+                for db in reversed(done):
+                    await _revoke(app, user, host, db)
+                if login:
+                    await (pg_admin.drop_login(user) if app.db_engine == "postgres" else mysql_admin.drop_login(user, host))
+            except Exception:
+                pass
+            await session.rollback()
+            await audit.record(session, actor, "dbuser.create", user, ok=False, error=str(e), app=app_name)
+            raise HTTPException(500, f"계정 생성 실패 (정리함): {e}") from e
+        await audit.record(session, actor, "dbuser.create", user, app=app.name, grants=wanted)
     return DbUserSecret(username=user, env=_env(app, user, pw, list(wanted)))
 
 
