@@ -4,13 +4,16 @@
 #                 → backend/frontend 는 로컬에서 직접 실행 (CLAUDE.md 참고)
 name: data
 
-# compose 네트워크 대역 고정: Postgres 슈퍼유저(pg_hba)·MySQL root 를 이 대역에서만 허용하기 위해.
-# 다른 네트워크와 겹치면 CONSOLE_NET_SUBNET 으로 바꾸고 MYSQL_ROOT_HOST 도 같이 바꾼다 (README '권한 최소화').
+# compose 네트워크 대역 고정 + api 고정 IP: Postgres 슈퍼유저(pg_hba)·MySQL root 를 api 컨테이너 IP 하나에서만 허용.
+# (대역 전체를 허용하면 게이트웨이 .1·포트 전달 프록시 주소로 들어오는 호스트 경유 연결까지 허용된다)
+# 다른 네트워크와 겹치면 CONSOLE_NET_SUBNET·CONSOLE_NET_DYNAMIC·CONSOLE_API_IP 를 같이 바꾼다 (README '권한 최소화').
+# 다른 컨테이너는 ip_range(동적 할당 범위)에서만 IP 를 받으므로 api 고정 IP 와 겹치지 않는다.
 networks:
   default:
     ipam:
       config:
         - subnet: ${CONSOLE_NET_SUBNET:-172.30.30.0/24}
+          ip_range: ${CONSOLE_NET_DYNAMIC:-172.30.30.128/25}
 
 services:
   postgres:
@@ -22,8 +25,8 @@ services:
       POSTGRES_PASSWORD: ${PG_SUPERPASS}
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
       TZ: Asia/Seoul
-      # pg_hba 생성용 (deploy/postgres/entrypoint-hba.sh): 관리자 역할은 compose 네트워크에서만
-      CONSOLE_NET_SUBNET: ${CONSOLE_NET_SUBNET:-172.30.30.0/24}
+      # pg_hba 생성용 (deploy/postgres/entrypoint-hba.sh): 관리자 역할은 api 고정 IP 에서만
+      CONSOLE_API_IP: ${CONSOLE_API_IP:-172.30.30.10}
       CONSOLE_DB_USER: ${CONSOLE_DB_USER:-console_app}
       PG_ADMIN_CIDR: ${PG_ADMIN_CIDR:-}
     entrypoint: ["/bin/sh", "/deploy/entrypoint-hba.sh"]
@@ -45,8 +48,8 @@ services:
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-      # root 는 compose 네트워크에서만 (기본 '%' 대신). 처음 초기화할 때만 적용 → 기존 배포는 README 의 RENAME USER
-      MYSQL_ROOT_HOST: ${MYSQL_ROOT_HOST:-172.30.30.%}
+      # root 는 api 고정 IP 에서만 (기본 '%' 대신). 처음 초기화할 때만 적용 → 기존 배포는 README 의 RENAME USER
+      MYSQL_ROOT_HOST: ${MYSQL_ROOT_HOST:-${CONSOLE_API_IP:-172.30.30.10}}
       TZ: Asia/Seoul
     command:
       - --character-set-server=utf8mb4
@@ -98,6 +101,9 @@ services:
     volumes:   # 사용량 계산에 필요한 폴더만 (읽기 전용). /srv/postgres·mysql 원시 데이터 파일은 보지 않는다
       - ${DATA_ROOT_HOST:-/srv}/volumes:/srv/volumes:ro
       - ${DATA_ROOT_HOST:-/srv}/backups:/srv/backups:ro
+    networks:
+      default:
+        ipv4_address: ${CONSOLE_API_IP:-172.30.30.10}   # pg_hba·MySQL root 가 이 주소만 허용 (동적 범위 밖)
     depends_on:
       postgres: { condition: service_healthy }
       mysql: { condition: service_healthy }

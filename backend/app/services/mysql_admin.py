@@ -235,9 +235,11 @@ async def drop_login(user: str, host_pattern: str) -> None:
 
 @_limited
 async def root_from_anywhere() -> bool:
-    """root@'%' 가 있으면 True (내부망 어디서나 root 비밀번호 대입 가능)."""
+    """root 의 접속 허용 호스트에 와일드카드(% _)가 있으면 True.
+    root@'%' 는 내부망 어디서나, root@'172.30.30.%' 같은 대역도 게이트웨이(.1)·포트 전달 프록시를 거친 호스트 경유
+    연결을 허용한다 → api 고정 IP(CONSOLE_API_IP) 하나로 제한해야 한다."""
     async with connect() as c, c.cursor() as cur:
-        await cur.execute("SELECT 1 FROM mysql.user WHERE user = 'root' AND host = '%'")
+        await cur.execute("SELECT 1 FROM mysql.user WHERE user = 'root' AND (host LIKE '%\\%%' OR host LIKE '%\\_%')")
         return bool(await cur.fetchone())
 
 

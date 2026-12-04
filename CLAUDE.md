@@ -63,8 +63,8 @@ frontend/
   lib/                 api.ts (fetch 래퍼, 401 → /login), server-api.ts (서버 컴포넌트용: 로그인 쿠키 전달),
                        types.ts, format.ts
   app/globals.css      디자인 토큰 + 공용 클래스 (라이트 기본 + [data-theme=dark] + OS 설정)
-docker-compose.yml     postgres, mysql, rustfs, api, web (네트워크 대역 고정 CONSOLE_NET_SUBNET)
-deploy/postgres/       entrypoint-hba.sh: pg_hba 생성 (슈퍼유저·console_app 은 compose 대역에서만)
+docker-compose.yml     postgres, mysql, rustfs, api, web (네트워크 대역 고정 CONSOLE_NET_SUBNET, api 고정 IP CONSOLE_API_IP)
+deploy/postgres/       entrypoint-hba.sh: pg_hba 생성 (슈퍼유저·console_app 은 api 고정 IP 에서만)
 .env.example
 ```
 
@@ -223,6 +223,6 @@ docker compose up -d --build
 - Postgres 카탈로그(`pg_database`, `pg_roles`)는 모든 계정이 볼 수 있다 → 다른 앱의 DB·계정 **이름**은 숨길 수 없다 (내용은 못 봄).
 - 운영 체크리스트: `.env` 는 `chmod 600` (관리자 자격이 평문), `COOKIE_SECURE=true`(HTTPS 뒤), `SESSION_SECRET` 설정, DB·S3 포트는 앱 VM 대역만 방화벽 허용, `RESTORE_TMP_DIR`는 암호화된 디스크의 전용 볼륨.
 - 개요 API는 호출할 때마다 모든 버킷을 나열한다 → 버킷이 커지면 6번(캐시) 전에 느려질 수 있음. 지금은 5초 안에 못 재면 "측정 불가"로 표시된다.
-- Postgres pg_hba 는 데이터 폴더의 파일이 아니라 `deploy/postgres/entrypoint-hba.sh` 가 만드는 `/etc/postgresql/pg_hba.conf` (`-c hba_file`). 슈퍼유저·`console_app`은 `CONSOLE_NET_SUBNET`·127.0.0.1 에서만, 다른 주소는 reject. 로컬 개발은 `PG_ADMIN_CIDR=0.0.0.0/0`.
+- Postgres pg_hba 는 데이터 폴더의 파일이 아니라 `deploy/postgres/entrypoint-hba.sh` 가 만드는 `/etc/postgresql/pg_hba.conf` (`-c hba_file`). 슈퍼유저·`console_app`은 `CONSOLE_API_IP/32`·127.0.0.1 에서만, 다른 주소는 reject. compose 대역 전체를 허용하지 말 것 (게이트웨이 .1·포트 전달 프록시를 거친 호스트 경유 연결이 들어온다, 재현됨). MySQL root 도 `root@'<CONSOLE_API_IP>'`. 로컬 개발은 `PG_ADMIN_CIDR=0.0.0.0/0`.
 - MySQL `MYSQL_ROOT_HOST`는 데이터 폴더를 처음 만들 때만 적용된다. 기존 배포는 README 의 `RENAME USER 'root'@'%' …`.
 - asyncpg 는 `"char"` 타입(`pg_class.relkind` 등)을 bytes 로 돌려준다 → SQL 에서 `::text` 로 캐스트.

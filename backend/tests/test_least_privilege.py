@@ -142,20 +142,20 @@ def test_disk_path_uses_mounted_subdir(monkeypatch, tmp_path):
 
 
 def test_hba_entrypoint_generates_restricted_rules(tmp_path):
-    """deploy/postgres/entrypoint-hba.sh: 관리자 역할은 compose 대역에서만, 그 밖은 reject. 공식 엔트리포인트에 hba_file 전달."""
+    """deploy/postgres/entrypoint-hba.sh: 관리자 역할은 api 고정 IP(/32)에서만 (대역 전체는 게이트웨이 .1 포함 → N5), 그 밖은 reject. 공식 엔트리포인트에 hba_file 전달."""
     stub = tmp_path / "docker-entrypoint.sh"
     stub.write_text('#!/bin/sh\necho "ARGS $*"\n')
     stub.chmod(0o755)
     hba = tmp_path / "hba" / "pg_hba.conf"
     env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "POSTGRES_USER": "admin", "CONSOLE_DB_USER": "console_app",
-           "CONSOLE_NET_SUBNET": "172.31.99.0/24", "PG_HBA_FILE": str(hba)}
+           "CONSOLE_NET_SUBNET": "172.31.99.0/24", "CONSOLE_API_IP": "172.31.99.10", "PG_HBA_FILE": str(hba)}
     out = subprocess.run(["sh", str(REPO / "deploy/postgres/entrypoint-hba.sh"), "postgres", "-c", "max_connections=200"],
                          env=env, capture_output=True, text=True, check=True).stdout
     assert out.strip() == f"ARGS postgres -c max_connections=200 -c hba_file={hba}"
     lines = [line.split() for line in hba.read_text().splitlines() if line and not line.startswith("#")]
     hosts = [x for x in lines if x[0] == "host"]
     assert hosts[0] == ["host", "all", "admin,console_app", "127.0.0.1/32", "scram-sha-256"]
-    assert hosts[1] == ["host", "all", "admin,console_app", "172.31.99.0/24", "scram-sha-256"]
+    assert hosts[1] == ["host", "all", "admin,console_app", "172.31.99.10/32", "scram-sha-256"]
     assert hosts[2] == ["host", "all", "admin,console_app", "all", "reject"]
     assert hosts[-1] == ["host", "all", "all", "all", "scram-sha-256"]
 
@@ -166,3 +166,6 @@ def test_compose_mounts_only_usage_dirs():
     assert "/volumes:/srv/volumes:ro" in text and "/backups:/srv/backups:ro" in text
     assert "CONSOLE_DATABASE_URL: postgresql" not in text  # 슈퍼유저 URL 을 강제하지 않는다
     assert "MYSQL_ROOT_HOST" in text and "entrypoint-hba.sh" in text
+    # 관리자 접속은 api 고정 IP 하나 (대역 와일드카드 기본값 금지), 다른 컨테이너는 동적 범위에서만
+    assert "ipv4_address: ${CONSOLE_API_IP" in text and "ip_range:" in text
+    assert "MYSQL_ROOT_HOST: ${MYSQL_ROOT_HOST:-${CONSOLE_API_IP" in text and "172.30.30.%" not in text

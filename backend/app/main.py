@@ -47,7 +47,8 @@ async def security_warnings() -> list[str]:
     if make_url(s.console_url).username == s.pg_superuser:
         out.append("콘솔 메타DB 에 PG 슈퍼유저로 접속 중: .env 에 CONSOLE_DB_PASSWORD 를 설정하세요")
     for msg, check in (("Postgres 슈퍼유저가 모든 주소에서 접속 가능 (pg_hba)", pg_admin.superuser_reachable_from_anywhere),
-                       ("MySQL root@'%' 가 있음: compose 네트워크로 제한하세요", mysql_admin.root_from_anywhere)):
+                       ("MySQL root 접속 허용 호스트가 와일드카드('%' 등): api 고정 IP(CONSOLE_API_IP)로 제한하세요",
+                        mysql_admin.root_from_anywhere)):
         try:
             if await check():
                 out.append(msg)
