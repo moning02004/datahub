@@ -2,7 +2,9 @@ import json
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy import exc as sa_exc
 from sqlalchemy.engine import make_url
 
 from .config import get_settings
@@ -124,6 +126,18 @@ class RequireConsoleHeader:
 
 app = FastAPI(title="homelab data console", lifespan=lifespan)
 app.add_middleware(RequireConsoleHeader)
+
+# 메타DB(또는 다른 서비스)가 응답하지 않을 때: 라우터가 처리하지 않은 시간 초과·접속 실패는 500 대신 503.
+# db.py 의 시간 제한(CONSOLE_DB_TIMEOUT 등) 안에 이 응답이 나간다. 원문은 로그에만.
+@app.exception_handler(TimeoutError)
+@app.exception_handler(ConnectionError)
+@app.exception_handler(sa_exc.TimeoutError)
+@app.exception_handler(sa_exc.OperationalError)
+@app.exception_handler(sa_exc.InterfaceError)
+async def meta_db_unavailable(request: Request, e: Exception):
+    log.warning("service unavailable on %s %s: %r", request.method, request.url.path, e)
+    return JSONResponse({"detail": "콘솔 DB 또는 서비스가 응답하지 않아요. 잠시 후 다시 시도해 주세요"}, status_code=503)
+
 # 로그인 없이: health, auth. 나머지는 전부 로그인 필요
 app.include_router(health.router)
 app.include_router(auth.router)

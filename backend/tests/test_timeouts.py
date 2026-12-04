@@ -159,3 +159,40 @@ def test_mysql_admin_ops_are_limited(short_timeout, monkeypatch):
     with pytest.raises((TimeoutError, asyncio.TimeoutError)):
         asyncio.run(mysql_admin.drop_database("x"))
     assert time.monotonic() - t < 2
+
+
+# ------------------------------------------------------------------ N3 메타DB 시간 제한
+
+def test_meta_db_engine_has_timeouts():
+    from app.db import _engine_kwargs
+    kw = _engine_kwargs("postgresql+asyncpg://u:p@h/console")
+    assert kw["connect_args"]["timeout"] > 0 and kw["connect_args"]["command_timeout"] > 0
+    assert kw["pool_timeout"] > 0
+    assert "connect_args" not in _engine_kwargs("sqlite+aiosqlite:///x.db")  # sqlite(테스트)에는 넣지 않는다
+
+
+@pytest.mark.parametrize("exc", [TimeoutError(), ConnectionRefusedError()])
+def test_meta_db_unavailable_returns_503(exc):
+    from fastapi.testclient import TestClient
+
+    from app import db as dbmod
+    from app.main import app
+
+    async def broken():
+        raise exc
+        yield  # noqa: unreachable — async generator 로 만들기 위해
+
+    async def noop(*a, **k):
+        return None
+
+    app.dependency_overrides[dbmod.get_session] = broken
+    mp = pytest.MonkeyPatch()
+    for fn in ("init_db", "ensure_console_database", "startup_hardening"):
+        mp.setattr(f"app.main.{fn}", noop)
+    try:
+        with TestClient(app, raise_server_exceptions=False) as c:
+            r = c.get("/apps")
+        assert r.status_code == 503 and "응답하지 않아요" in r.json()["detail"]
+    finally:
+        mp.undo()
+        app.dependency_overrides.pop(dbmod.get_session, None)

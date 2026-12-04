@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     # 관리 작업(DDL·권한 변경)은 ADMIN_COMMAND_TIMEOUT (CREATE DATABASE 등은 조금 걸릴 수 있다)
     external_timeout: float = 5.0
     admin_command_timeout: float = 60.0
+    # 콘솔 메타DB: 접속(+풀에서 연결 얻기)·쿼리 하나 시간 제한. Postgres 가 멈추면 이 안에 503 (main.meta_db_unavailable)
+    console_db_timeout: float = 5.0
+    console_db_command_timeout: float = 10.0
 
     # 덤프 업로드 복원: 최대 크기, 업로드를 잠시 담아 둘 폴더 (비우면 시스템 임시 폴더)
     restore_max_bytes: int = 10 * 1024**3

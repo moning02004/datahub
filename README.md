@@ -61,4 +61,5 @@ api 는 기동할 때 남은 위험 설정을 로그에 `보안 점검:` 으로 
 
 호스트에서 실행하는 api 가 published 포트로 슈퍼유저 접속해야 하므로 `.env` 에 `PG_ADMIN_CIDR=0.0.0.0/0`,
 `MYSQL_ROOT_HOST=%` (MySQL 데이터를 새로 만들 때) 를 둔다. 그 밖의 시간 제한은 `EXTERNAL_TIMEOUT`(화면 조회, 기본 5초),
-`ADMIN_COMMAND_TIMEOUT`(DDL, 기본 60초).
+`ADMIN_COMMAND_TIMEOUT`(DDL, 기본 60초), 콘솔 메타DB 는 `CONSOLE_DB_TIMEOUT`(접속, 기본 5초)·
+`CONSOLE_DB_COMMAND_TIMEOUT`(쿼리, 기본 10초) — 메타DB 가 멈추면 이 안에 503.
