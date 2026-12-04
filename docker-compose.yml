@@ -86,6 +86,9 @@ services:
       - ${DATA_ROOT_HOST:-/srv}/rustfs/logs:/logs
 
   api:
+    # 운영: GitHub Actions 가 올린 이미지를 받아 쓴다 (docker compose pull && docker compose up -d).
+    # build 는 로컬에서 직접 빌드할 때만 (docker compose up -d --build → 같은 이름으로 로컬 이미지가 덮인다)
+    image: ${CONSOLE_IMAGE:-ghcr.io/moning02004/datahub}-api:${CONSOLE_TAG:-latest}
     build: ./backend
     container_name: console-api
     restart: unless-stopped
@@ -110,6 +113,7 @@ services:
     # 포트를 열지 않음: web 만 내부 네트워크로 접근
 
   web:
+    image: ${CONSOLE_IMAGE:-ghcr.io/moning02004/datahub}-web:${CONSOLE_TAG:-latest}
     build:
       context: ./frontend
       args:

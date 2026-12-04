@@ -63,9 +63,10 @@ frontend/
   lib/                 api.ts (fetch 래퍼, 401 → /login), server-api.ts (서버 컴포넌트용: 로그인 쿠키 전달),
                        types.ts, format.ts
   app/globals.css      디자인 토큰 + 공용 클래스 (라이트 기본 + [data-theme=dark] + OS 설정)
-docker-compose.yml     postgres, mysql, rustfs, api, web (네트워크 대역 고정 CONSOLE_NET_SUBNET, api 고정 IP CONSOLE_API_IP)
+docker-compose.yml     postgres, mysql, rustfs, api, web (api·web 은 GHCR 이미지·build 는 로컬 빌드용, 네트워크 대역 고정 CONSOLE_NET_SUBNET, api 고정 IP CONSOLE_API_IP)
 deploy/postgres/       entrypoint-hba.sh: pg_hba 생성 (슈퍼유저·console_app 은 api 고정 IP 에서만)
 .env.example
+.github/workflows/docker.yml  테스트 → api·web 이미지 빌드 → GHCR 푸시 (PR 은 빌드만)
 ```
 
 ## 명령어
@@ -94,8 +95,9 @@ npm install
 API_INTERNAL_URL=http://localhost:8000 npm run dev   # http://localhost:3000
 npm run typecheck && npm run build
 
-# 운영 (data VM)
-docker compose up -d --build
+# 운영 (data VM): GitHub Actions 가 GHCR 에 올린 이미지 사용 (.env 의 CONSOLE_IMAGE/CONSOLE_TAG)
+docker compose pull && docker compose up -d
+# 릴리스: git 태그 v<YYYYMMDD>-<빌드번호> 푸시 → 같은 이름의 이미지 태그 + latest (.github/workflows/docker.yml)
 ```
 
 ## 규칙 (꼭 지킬 것)
