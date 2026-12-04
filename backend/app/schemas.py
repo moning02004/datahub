@@ -3,18 +3,26 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from .services.naming import NAME_PATTERN
+from .services.naming import BUCKET_SUFFIX_PATTERN, NAME_PATTERN, USER_SUFFIX_PATTERN
 
 Engine = Literal["postgres", "mysql"]
+BucketAccess = Literal["private", "public"]
+
+
+class BucketSpec(BaseModel):
+    """만들 버킷 하나. 이름은 <앱이름>-<suffix>."""
+
+    suffix: str = Field(default="files", pattern=BUCKET_SUFFIX_PATTERN)
+    access: BucketAccess = "private"
+    versioning: bool = False
 
 
 class AppCreate(BaseModel):
     name: str = Field(pattern=NAME_PATTERN, description="소문자 시작, 소문자/숫자/하이픈, 2~32자")
     db_engine: Engine | None = "postgres"
-    create_bucket: bool = True
-    issue_bucket_key: bool = True
-    bucket_public_read: bool = False
-    bucket_versioning: bool = False
+    # 기본: 비공개 버킷 하나. 공개 버킷(정적 파일·이미지)은 {"suffix": "public", "access": "public"} 추가
+    buckets: list[BucketSpec] = Field(default_factory=lambda: [BucketSpec()], max_length=5)
+    issue_bucket_key: bool = True  # 앱의 모든 버킷에 읽기/쓰기 (RustFS 관리 API 연동 전 TODO)
     # TODO(next): 볼륨은 호스트 에이전트가 생기면 활성화
     volume_quota_gb: int | None = None
     volume_client: str | None = None
@@ -33,11 +41,27 @@ class AppCreated(BaseModel):
     credentials: Credentials
 
 
+GrantRole = Literal["readonly", "full"]
+
+
+class DbGrantOut(BaseModel):
+    database: str
+    role: str  # owner | readonly | full
+
+
 class DbUserOut(BaseModel):
     username: str
     host_pattern: str | None
-    role: str
+    role: str  # owner | user
     created_at: datetime
+    grants: list[DbGrantOut] = []
+
+
+class DatabaseOut(BaseModel):
+    name: str
+    created_at: datetime
+    bytes: int | None = None
+    primary: bool = False  # 앱을 만들 때 생긴 기본 DB (<앱>)
 
 
 class AccessKeyOut(BaseModel):
@@ -46,6 +70,37 @@ class AccessKeyOut(BaseModel):
     permission: str
     expires_at: datetime | None
     created_at: datetime
+
+
+class BucketOut(BaseModel):
+    name: str
+    access: BucketAccess
+    versioning: bool
+    created_at: datetime
+    public_url: str | None = None  # 공개 버킷이면 객체 URL 의 앞부분 (<public_url>/<key>)
+    bytes: int | None = None
+    objects: int | None = None
+
+
+class BucketCreate(BucketSpec):
+    suffix: str = Field(pattern=BUCKET_SUFFIX_PATTERN)
+
+
+class ObjectOut(BaseModel):
+    key: str
+    size: int
+    last_modified: datetime
+
+
+class PresignRequest(BaseModel):
+    key: str = Field(min_length=1, max_length=1024)
+    expires_seconds: int = Field(default=3600, ge=60, le=7 * 24 * 3600)  # S3 v4 서명 최대 7일
+    download: bool = False  # 브라우저에서 열지 않고 내려받게 (Content-Disposition: attachment)
+
+
+class PresignOut(BaseModel):
+    url: str
+    expires_at: datetime
 
 
 class AppUsage(BaseModel):
@@ -58,14 +113,21 @@ class AppUsage(BaseModel):
 class AppOut(BaseModel):
     name: str
     db_engine: str | None
-    bucket: str | None
+    buckets: list[BucketOut] = []
     volume_path: str | None
     volume_quota_gb: int | None
     created_at: datetime
     usage: AppUsage = AppUsage()
 
 
+class DbEndpoint(BaseModel):
+    host: str
+    port: int
+
+
 class AppDetail(AppOut):
+    db_endpoint: DbEndpoint | None = None  # 앱이 접속할 DB 서버 주소 (비밀번호 없는 접속 주소용)
+    databases: list[DatabaseOut] = []
     db_users: list[DbUserOut] = []
     access_keys: list[AccessKeyOut] = []
 
@@ -94,3 +156,97 @@ class AuditOut(BaseModel):
     target: str
     ok: bool
     detail: dict
+
+
+RestoreMode = Literal["append", "replace"]
+
+
+class RestoreJobOut(BaseModel):
+    """덤프 복원 작업 상태. 업로드 직후 202 로 돌려주고, 이후 GET /restores/{id} 로 폴링한다."""
+
+    id: str
+    app: str
+    engine: str
+    database: str
+    mode: RestoreMode
+    filename: str
+    size_bytes: int
+    status: Literal["running", "ok", "failed"]
+    phase: str
+    bytes_read: int
+    statements: int
+    copy_rows: int
+    skipped: dict[str, int]
+    notes: list[str]
+    error: str | None
+    started_at: datetime
+    finished_at: datetime | None
+
+
+class GrantIn(BaseModel):
+    database: str
+    role: GrantRole
+
+
+class DbUserCreate(BaseModel):
+    suffix: str = Field(pattern=USER_SUFFIX_PATTERN, description="계정 이름은 <db>_<suffix>")
+    grants: list[GrantIn] = Field(min_length=1)
+
+
+class GrantsUpdate(BaseModel):
+    grants: list[GrantIn]  # 여기 없는 DB 권한은 회수된다
+
+
+class DatabaseCreate(BaseModel):
+    suffix: str = Field(pattern=USER_SUFFIX_PATTERN, description="DB 이름은 <앱>_<suffix>. 엔진은 앱의 엔진")
+
+
+class DbUserSecret(BaseModel):
+    """계정 추가·비밀번호 재발급 직후 한 번만 내려준다."""
+
+    username: str
+    env: dict[str, str]
+
+
+Permission = Literal["rw", "ro", "wo"]
+
+
+class KeyCreate(BaseModel):
+    label: str = Field(default="app", pattern=r"^[a-z0-9][a-z0-9-]{0,23}$", description="키 이름은 <앱>-<label>")
+    permission: Permission = "rw"
+    buckets: list[str] | None = None  # 비우면 앱의 모든 버킷
+
+
+class KeyCreated(BaseModel):
+    access_key_id: str
+    name: str
+    permission: Permission
+    buckets: list[str]
+    env: dict[str, str]
+
+
+class KeyOut(AccessKeyOut):
+    app: str
+
+
+class DatabaseListOut(BaseModel):
+    engine: Engine
+    name: str
+    bytes: int
+    app: str | None  # 콘솔 밖에서 만든 DB면 None
+
+
+class BucketListOut(BaseModel):
+    name: str
+    app: str | None
+    access: BucketAccess | None  # 콘솔 밖에서 만든 버킷은 알 수 없음
+    bytes: int | None
+    objects: int | None
+
+
+class BrowseOut(BaseModel):
+    bucket: str
+    prefix: str
+    prefixes: list[str]  # 하위 폴더 (끝이 /)
+    objects: list[ObjectOut]
+    next_token: str | None

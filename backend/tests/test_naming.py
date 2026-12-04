@@ -17,6 +17,10 @@ def test_invalid_names(name):
 def test_derived_names():
     assert naming.db_name("my-app") == "my_app"
     assert naming.bucket_name("my-app") == "my-app-files"
+    assert naming.bucket_name("my-app", "public") == "my-app-public"
+    for bad in ("", "-a", "a-", "a--b", "A", "a_b"):
+        with pytest.raises(ValueError):
+            naming.bucket_name("my-app", bad)
     assert naming.pg_ident("my_app") == '"my_app"'
 
 

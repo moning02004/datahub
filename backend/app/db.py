@@ -19,8 +19,17 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 
 
 async def init_db() -> None:
-    # TODO(next): Alembic 마이그레이션으로 교체 (CLAUDE.md 참고)
-    from . import models  # noqa: F401
-
+    """콘솔 메타DB 를 최신 스키마로 (alembic upgrade head). 기동할 때마다 실행해도 안전하다."""
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(run_migrations)
+
+
+def run_migrations(sync_conn, revision: str = "head") -> None:
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.config import Config
+
+    cfg = Config(str(Path(__file__).resolve().parent.parent / "alembic.ini"))
+    cfg.attributes["connection"] = sync_conn
+    command.upgrade(cfg, revision)

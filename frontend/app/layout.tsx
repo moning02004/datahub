@@ -1,27 +1,18 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
+import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
 import "./globals.css";
-import TopBar from "@/components/TopBar";
 
-export const metadata: Metadata = { title: "data console" };
+export const metadata: Metadata = { title: "Data Console" };
 
-// 첫 페인트 전에 테마 적용 (깜빡임 방지): 저장값 → OS 설정 순
-const themeScript = `(function(){try{var t=localStorage.getItem('theme');if(!t){t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}document.documentElement.dataset.theme=t}catch(e){}})()`;
-
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+// 테마: 사용자가 고른 값은 쿠키(theme)로 서버가 바로 넣는다 → 깜빡임 없음, 스크립트 불필요.
+// 고르기 전에는 data-theme 이 없고 CSS 가 OS 설정(prefers-color-scheme)을 따른다.
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const t = (await cookies()).get("theme")?.value;
+  const theme = t === "dark" || t === "light" ? t : undefined;
   return (
-    <html lang="ko" suppressHydrationWarning>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link
-          rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
-        />
-      </head>
-      <body>
-        <TopBar />
-        {children}
-      </body>
+    <html lang="ko" data-theme={theme}>
+      <body>{children}</body>
     </html>
   );
 }

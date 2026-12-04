@@ -10,25 +10,42 @@ from .. import audit
 from ..config import get_settings
 from ..db import get_session
 from ..deps import current_actor
-from ..models import AccessKey, App, DbUser
-from ..schemas import AccessKeyOut, AppCreate, AppCreated, AppDetail, AppOut, AppUsage, Credentials, DbUserOut
+from ..models import AccessKey, App, Bucket, Database, DbGrant, DbUser
+from ..schemas import (
+    AccessKeyOut, AppCreate, AppCreated, AppDetail, AppOut, AppUsage, BucketOut, Credentials, DatabaseOut, DbEndpoint,
+    DbGrantOut,
+    DbUserOut,
+)
 from ..services import fs, mysql_admin, naming, pg_admin, s3_admin
 
 router = APIRouter(prefix="/apps")
 
 
-async def _usage(app: App, pg_sizes: dict, my_sizes: dict) -> AppUsage:
-    db = naming.db_name(app.name)
+async def bucket_out(b: Bucket) -> BucketOut:
+    o = BucketOut.model_validate(b, from_attributes=True)
+    if b.access == "public":
+        o.public_url = s3_admin.public_url(b.name)
+    try:
+        o.bytes, o.objects = await run_in_threadpool(s3_admin.bucket_usage, b.name)
+    except Exception:
+        pass
+    return o
+
+
+def _db_sizes(app: App, pg_sizes: dict, my_sizes: dict) -> dict[str, int | None]:
+    sizes = pg_sizes if app.db_engine == "postgres" else my_sizes
+    return {d.name: sizes.get(d.name) for d in app.databases}
+
+
+async def _usage(app: App, pg_sizes: dict, my_sizes: dict, buckets: list[BucketOut]) -> AppUsage:
     u = AppUsage()
-    if app.db_engine == "postgres":
-        u.db_bytes = pg_sizes.get(db)
-    elif app.db_engine == "mysql":
-        u.db_bytes = my_sizes.get(db)
-    if app.bucket:
-        try:
-            u.bucket_bytes, u.bucket_objects = await run_in_threadpool(s3_admin.bucket_usage, app.bucket)
-        except Exception:
-            pass
+    known = [v for v in _db_sizes(app, pg_sizes, my_sizes).values() if v is not None]
+    if known:
+        u.db_bytes = sum(known)
+    known = [b for b in buckets if b.bytes is not None]
+    if known:
+        u.bucket_bytes = sum(b.bytes for b in known)
+        u.bucket_objects = sum(b.objects or 0 for b in known)
     if app.volume_path:
         u.volume_bytes = await run_in_threadpool(fs.dir_size, app.volume_path)
     return u
@@ -49,12 +66,16 @@ async def _sizes() -> tuple[dict, dict]:
 
 @router.get("", response_model=list[AppOut])
 async def list_apps(session: AsyncSession = Depends(get_session)):
-    apps = (await session.scalars(select(App).order_by(App.name))).all()
+    apps = (await session.scalars(
+        select(App).order_by(App.name).options(selectinload(App.buckets), selectinload(App.databases))
+    )).all()
     pg, my = await _sizes()
     out = []
     for a in apps:
-        o = AppOut.model_validate(a, from_attributes=True)
-        o.usage = await _usage(a, pg, my)
+        buckets = [await bucket_out(b) for b in a.buckets]
+        o = AppOut(name=a.name, db_engine=a.db_engine, buckets=buckets, volume_path=a.volume_path,
+                   volume_quota_gb=a.volume_quota_gb, created_at=a.created_at)
+        o.usage = await _usage(a, pg, my, buckets)
         out.append(o)
     return out
 
@@ -62,14 +83,32 @@ async def list_apps(session: AsyncSession = Depends(get_session)):
 @router.get("/{name}", response_model=AppDetail)
 async def get_app(name: str, session: AsyncSession = Depends(get_session)):
     app = await session.scalar(
-        select(App).where(App.name == name).options(selectinload(App.db_users), selectinload(App.access_keys))
+        select(App).where(App.name == name).options(
+            selectinload(App.db_users).selectinload(DbUser.grants).selectinload(DbGrant.database),
+            selectinload(App.access_keys), selectinload(App.buckets), selectinload(App.databases),
+        )
     )
     if not app:
         raise HTTPException(404, "app not found")
     pg, my = await _sizes()
-    d = AppDetail.model_validate(app, from_attributes=True)
-    d.usage = await _usage(app, pg, my)
-    d.db_users = [DbUserOut.model_validate(u, from_attributes=True) for u in app.db_users]
+    buckets = [await bucket_out(b) for b in app.buckets]
+    d = AppDetail(name=app.name, db_engine=app.db_engine, buckets=buckets, volume_path=app.volume_path,
+                  volume_quota_gb=app.volume_quota_gb, created_at=app.created_at)
+    d.usage = await _usage(app, pg, my, buckets)
+    if app.db_engine:
+        s = get_settings()
+        d.db_endpoint = DbEndpoint(host=s.public_host, port=s.pg_port if app.db_engine == "postgres" else s.mysql_port)
+    sizes = _db_sizes(app, pg, my)
+    primary = naming.db_name(app.name) if app.db_engine else None
+    d.databases = [DatabaseOut(name=x.name, created_at=x.created_at, bytes=sizes.get(x.name), primary=x.name == primary)
+                   for x in app.databases]
+    order = {x.name: i for i, x in enumerate(app.databases)}
+    d.db_users = [
+        DbUserOut(username=u.username, host_pattern=u.host_pattern, role=u.role, created_at=u.created_at,
+                  grants=sorted((DbGrantOut(database=g.database.name, role=g.role) for g in u.grants),
+                                key=lambda g: order.get(g.database, 0)))
+        for u in app.db_users
+    ]
     d.access_keys = [AccessKeyOut.model_validate(k, from_attributes=True) for k in app.access_keys]
     return d
 
@@ -82,6 +121,11 @@ async def create_app(
     name = naming.validate_name(body.name)
     if await session.scalar(select(App).where(App.name == name)):
         raise HTTPException(409, "app already exists")
+    if body.db_engine and await session.scalar(select(Database).where(Database.name == naming.db_name(name))):
+        raise HTTPException(409, f"같은 이름의 데이터베이스({naming.db_name(name)})가 이미 있어요")
+    suffixes = [b.suffix for b in body.buckets]
+    if len(set(suffixes)) != len(suffixes):
+        raise HTTPException(422, "버킷 이름이 겹쳐요")
 
     created: list[str] = []
     undo: list = []  # 실패 시 역순 실행할 정리 작업
@@ -96,32 +140,45 @@ async def create_app(
                 await pg_admin.create_app_db(db, user, pw)
                 undo.append(lambda: pg_admin.drop_app_db(db, user))
                 env["DATABASE_URL"] = f"postgres://{user}:{pw}@{s.public_host}:{s.pg_port}/{db}"
-                app.db_users.append(DbUser(username=user, host_pattern=None, role="owner"))
+                owner = DbUser(username=user, host_pattern=None, role="owner")
             else:
                 await mysql_admin.create_app_db(db, user, pw, s.app_host_pattern)
                 undo.append(lambda: mysql_admin.drop_app_db(db, user, s.app_host_pattern))
                 env |= {"DB_HOST": s.public_host, "DB_PORT": str(s.mysql_port), "DB_NAME": db,
                         "DB_USER": user, "DB_PASSWORD": pw}
-                app.db_users.append(DbUser(username=user, host_pattern=s.app_host_pattern, role="owner"))
+                owner = DbUser(username=user, host_pattern=s.app_host_pattern, role="owner")
+            database = Database(name=db)
+            app.databases.append(database)
+            app.db_users.append(owner)
+            owner.grants.append(DbGrant(database=database, role="owner"))
             created.append(f"{body.db_engine} database {db} + user {user}")
 
-        if body.create_bucket:
-            bucket = naming.bucket_name(name)
-            await run_in_threadpool(s3_admin.create_bucket, bucket, body.bucket_versioning)
-            undo.append(lambda: run_in_threadpool(s3_admin.delete_bucket, bucket))
-            app.bucket = bucket
-            env |= {"S3_ENDPOINT": f"http://{s.public_host}:9000", "S3_BUCKET": bucket, "S3_REGION": s.s3_region}
-            created.append(f"bucket {bucket}")
-            if body.bucket_public_read:
-                notes.append("공개 읽기 정책은 아직 미구현 (TODO)")
+        first = {"private": True, "public": True}
+        for spec in body.buckets:
+            bucket = naming.bucket_name(name, spec.suffix)
+            await run_in_threadpool(s3_admin.create_bucket, bucket, spec.versioning)
+            undo.append(lambda bucket=bucket: run_in_threadpool(s3_admin.delete_bucket, bucket))
+            if spec.access == "public":
+                await run_in_threadpool(s3_admin.set_public_read, bucket, True)
+            app.buckets.append(Bucket(name=bucket, access=spec.access, versioning=spec.versioning))
+            created.append(f"bucket {bucket} ({'공개 읽기' if spec.access == 'public' else '비공개'})")
+            # 같은 종류의 첫 버킷은 짧은 이름, 나머지는 S3_BUCKET_<용도>
+            if spec.access == "private" and first["private"]:
+                env["S3_BUCKET"], first["private"] = bucket, False
+            elif spec.access == "public" and first["public"]:
+                env["S3_PUBLIC_BUCKET"], first["public"] = bucket, False
+                env["S3_PUBLIC_URL"] = s3_admin.public_url(bucket)
+            else:
+                env[f"S3_BUCKET_{spec.suffix.upper().replace('-', '_')}"] = bucket
+        if body.buckets:
+            env = env | {"S3_ENDPOINT": s.s3_public_url, "S3_REGION": s.s3_region}
             if body.issue_bucket_key:
-                try:
-                    key_id, secret = await run_in_threadpool(s3_admin.issue_bucket_key, bucket, f"{name}-app", "rw")
-                    env |= {"S3_ACCESS_KEY_ID": key_id, "S3_SECRET_ACCESS_KEY": secret}
-                    app.access_keys.append(AccessKey(access_key_id=key_id, name=f"{name}-app", permission="rw"))
-                    created.append("bucket access key (rw)")
-                except NotImplementedError as e:
-                    notes.append(f"액세스 키 발급 건너뜀: {e}")
+                buckets = [b.name for b in app.buckets]
+                key_id, secret = await run_in_threadpool(s3_admin.issue_bucket_key, buckets, f"{name}-app", "rw")
+                undo.append(lambda key_id=key_id: run_in_threadpool(s3_admin.revoke_key, key_id))
+                env |= {"S3_ACCESS_KEY_ID": key_id, "S3_SECRET_ACCESS_KEY": secret}
+                app.access_keys.append(AccessKey(access_key_id=key_id, name=f"{name}-app", permission="rw"))
+                created.append(f"access key {key_id} (rw)")
 
         if body.volume_quota_gb:
             notes.append("볼륨(NFS)은 호스트 에이전트 연동 전이라 건너뜀 (TODO)")

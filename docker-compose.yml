@@ -36,6 +36,8 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_0900_ai_ci
       - --innodb-buffer-pool-size=${MYSQL_BUFFER_POOL:-1G}
+      # 바이너리 로그가 켜진 8.4 에서 SUPER 없는 계정(앱 유저·덤프 복원용 임시 유저)도 트리거/프로시저를 만들 수 있게
+      - --log-bin-trust-function-creators=1
     ports: ["${BIND_IP}:3306:3306"]
     volumes:
       - ${DATA_ROOT_HOST:-/srv}/mysql:/var/lib/mysql
@@ -50,7 +52,7 @@ services:
     container_name: rustfs
     restart: unless-stopped
     environment:
-      # TODO: 환경변수 이름은 사용 중인 RustFS 버전 문서로 확인 (CLAUDE.md)
+      # RustFS 1.0.7 에서 확인: 루트 계정 = RUSTFS_ACCESS_KEY / RUSTFS_SECRET_KEY
       RUSTFS_ACCESS_KEY: ${RUSTFS_ROOT_USER}
       RUSTFS_SECRET_KEY: ${RUSTFS_ROOT_PASSWORD}
       RUSTFS_VOLUMES: /data
@@ -84,7 +86,10 @@ services:
     # 포트를 열지 않음: web 만 내부 네트워크로 접근
 
   web:
-    build: ./frontend
+    build:
+      context: ./frontend
+      args:
+        API_INTERNAL_URL: http://api:8000   # rewrites 는 빌드 때 고정됨 (frontend/Dockerfile)
     container_name: console-web
     restart: unless-stopped
     environment:
