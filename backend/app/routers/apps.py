@@ -27,6 +27,11 @@ router = APIRouter(prefix="/apps")
 log = logging.getLogger(__name__)
 
 
+def _is_unique_violation(e: IntegrityError) -> bool:
+    msg = str(e.orig).lower()
+    return "unique" in msg or "duplicate key" in msg
+
+
 def _failure_detail(msg: str, rolled_back: list[str], leftover: list[str]) -> str:
     """실패 응답: 무엇을 정리했고 무엇이 남았는지 정확히 (예전엔 남은 게 있어도 'rolled back' 이라고만 했다)."""
     parts = [msg]
@@ -220,6 +225,8 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
             notes.append("볼륨(NFS)은 호스트 에이전트 연동 전이라 건너뜀 (TODO)")
 
         session.add(app)
+        # 감사 로그를 앱 행과 같은 트랜잭션으로: commit 이 성공하면 둘 다, 실패하면 둘 다 없음(→ undo)
+        audit.add(session, actor, "app.create", name, created=created)
         await session.commit()
     except Exception as e:
         # 외부 리소스 정리는 rollback 전에 (rollback 하면 프로비저닝 잠금(advisory xact lock)이 풀린다)
@@ -236,11 +243,10 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
                            rolled_back=rolled_back, leftover=leftover)
         if isinstance(e, ResourceExists):
             status, msg = 409, str(e)
-        elif isinstance(e, IntegrityError):  # 다른 경로(DB·버킷 추가)와 이름이 겹침
+        elif isinstance(e, IntegrityError) and _is_unique_violation(e):  # 다른 경로(DB·버킷 추가)와 이름이 겹침
             status, msg = 409, "같은 이름의 리소스가 이미 장부에 있어요"
         else:
-            status, msg = 500, f"앱 등록 실패: {e}"
+            status, msg = 500, "앱 등록 실패 (원인은 감사 로그에 있어요)"  # 내부 예외 원문은 응답에 넣지 않는다
         raise HTTPException(status, _failure_detail(msg, rolled_back, leftover)) from e
 
-    await audit.record(session, actor, "app.create", name, created=created)
     return AppCreated(name=name, created=created, credentials=Credentials(env=env, notes=notes))

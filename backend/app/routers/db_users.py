@@ -117,6 +117,7 @@ async def add_database(
             database = Database(app_id=app.id, name=db)
             session.add(database)
             session.add(DbGrant(user=owner, database=database, role="owner"))
+            audit.add(session, actor, "database.create", db, app=app.name, engine=app.db_engine)
             await session.commit()
         except Exception as e:
             app_name, engine = app.name, app.db_engine  # rollback 하면 ORM 객체가 만료되므로 먼저 꺼낸다
@@ -129,8 +130,7 @@ async def add_database(
             await audit.record(session, actor, "database.create", db, ok=False, error=str(e), app=app_name)
             if isinstance(e, ResourceExists):
                 raise HTTPException(409, str(e)) from e
-            raise HTTPException(500, f"데이터베이스 생성 실패 (정리함): {e}") from e
-        await audit.record(session, actor, "database.create", db, app=app.name, engine=app.db_engine)
+            raise HTTPException(500, "데이터베이스 생성 실패 (정리함, 원인은 감사 로그에 있어요)") from e
     return DatabaseOut(name=db, created_at=database.created_at, bytes=None, primary=False)
 
 
@@ -166,6 +166,7 @@ async def add_user(
             dbs = {d.name: d for d in app.databases}
             u.grants = [DbGrant(database=dbs[db], role=role) for db, role in wanted.items()]
             session.add(u)
+            audit.add(session, actor, "dbuser.create", user, app=app.name, grants=wanted)
             await session.commit()
         except Exception as e:
             app_name = app.name
@@ -180,8 +181,7 @@ async def add_user(
             await audit.record(session, actor, "dbuser.create", user, ok=False, error=str(e), app=app_name)
             if isinstance(e, ResourceExists):
                 raise HTTPException(409, str(e)) from e
-            raise HTTPException(500, f"계정 생성 실패 (정리함): {e}") from e
-        await audit.record(session, actor, "dbuser.create", user, app=app.name, grants=wanted)
+            raise HTTPException(500, "계정 생성 실패 (정리함, 원인은 감사 로그에 있어요)") from e
     return DbUserSecret(username=user, env=_env(app, user, pw, list(wanted)))
 
 
@@ -219,7 +219,7 @@ async def set_grants(
         username = u.username
         await session.rollback()
         await audit.record(session, actor, "dbuser.grants", username, ok=False, error=str(e), applied=changes)
-        raise HTTPException(500, f"권한 변경 중 실패 (일부만 바뀌었을 수 있어요: {changes}): {e}") from e
+        raise HTTPException(500, f"권한 변경 중 실패 (일부만 바뀌었을 수 있어요: {changes}). 원인은 감사 로그에 있어요") from e
     await audit.record(session, actor, "dbuser.grants", u.username, app=app.name, changes=changes)
 
 
@@ -237,7 +237,7 @@ async def reset_password(
             await mysql_admin.set_password(u.username, _host(app, u), pw)
     except Exception as e:
         await audit.record(session, actor, "dbuser.reset_password", u.username, ok=False, error=str(e))
-        raise HTTPException(500, f"비밀번호 재발급 실패: {e}") from e
+        raise HTTPException(500, "비밀번호 재발급 실패 (원인은 감사 로그에 있어요)") from e
     await audit.record(session, actor, "dbuser.reset_password", u.username, app=app.name)
     order = [d.name for d in app.databases]
     dbs = sorted((g.database.name for g in u.grants), key=order.index)
@@ -268,5 +268,5 @@ async def delete_user(
     except Exception as e:
         await session.rollback()
         await audit.record(session, actor, "dbuser.delete", username, ok=False, error=str(e))
-        raise HTTPException(500, f"계정 삭제 실패: {e}") from e
+        raise HTTPException(500, "계정 삭제 실패 (원인은 감사 로그에 있어요)") from e
     await audit.record(session, actor, "dbuser.delete", username, app=app.name)

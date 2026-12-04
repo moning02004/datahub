@@ -61,6 +61,7 @@ async def add_bucket(
                 await run_in_threadpool(s3_admin.set_public_read, bucket, True)
             b = Bucket(app_id=app.id, name=bucket, access=body.access, versioning=body.versioning)
             session.add(b)
+            audit.add(session, actor, "bucket.create", bucket, app=app.name, access=body.access)
             await session.commit()
         except Exception as e:
             app_name = app.name  # rollback 하면 ORM 객체가 만료되므로 먼저 꺼낸다
@@ -73,8 +74,7 @@ async def add_bucket(
             await audit.record(session, actor, "bucket.create", bucket, ok=False, error=str(e), app=app_name)
             if isinstance(e, ResourceExists):
                 raise HTTPException(409, str(e)) from e
-            raise HTTPException(500, f"버킷 생성 실패 (정리함): {e}") from e
-        await audit.record(session, actor, "bucket.create", bucket, app=app.name, access=body.access)
+            raise HTTPException(500, "버킷 생성 실패 (정리함, 원인은 감사 로그에 있어요)") from e
     await session.refresh(b)
     return await bucket_out(b)
 
@@ -174,7 +174,7 @@ async def upload_object(
         raise
     except Exception as e:
         await audit.record(session, actor, "object.upload", f"{b.name}/{key}", ok=False, error=str(e))
-        raise HTTPException(500, f"업로드 실패: {e}") from e
+        raise HTTPException(500, "업로드 실패 (원인은 감사 로그에 있어요)") from e
     finally:
         try:
             os.unlink(path)
@@ -196,5 +196,5 @@ async def delete_object(
         await run_in_threadpool(s3_admin.delete_object, b.name, key)
     except Exception as e:
         await audit.record(session, actor, "object.delete", f"{b.name}/{key}", ok=False, error=str(e))
-        raise HTTPException(500, f"삭제 실패: {e}") from e
+        raise HTTPException(500, "삭제 실패 (원인은 감사 로그에 있어요)") from e
     await audit.record(session, actor, "object.delete", f"{b.name}/{key}", versioned=b.versioning)
