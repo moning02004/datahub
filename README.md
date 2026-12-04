@@ -15,19 +15,17 @@ docker compose pull && docker compose up -d
 
 ### 이미지와 업데이트
 
-api·web 이미지는 GitHub Actions(`.github/workflows/docker.yml`)가 빌드해서 GHCR 에 올린다.
+api·web 이미지는 GitHub Actions(`.github/workflows/docker.yml`)가 빌드해서 GHCR 에 올리고, **main 에 푸시될 때마다 릴리스를 자동으로 만든다**
+(테스트 → 이미지 푸시 → git 태그 + GitHub Release). PR 은 테스트·빌드만 한다.
 
-| 이미지 태그 | 언제 |
+| 이미지 태그 | 뜻 |
 |---|---|
-| `v<YYYYMMDD>-<빌드번호>` (예: `v20261204-1`) | 같은 이름의 git 태그를 푸시할 때 |
-| `latest` | 마지막 릴리스 태그 |
-| `main`, `sha-<커밋>` | main 에 푸시할 때마다 |
+| `v<YYYYMMDD>-<빌드번호>` (예: `v20261204-42`) | 릴리스. 날짜는 한국 시간, 빌드번호는 워크플로 실행 번호(계속 증가). 같은 이름의 git 태그·Release 가 생긴다 |
+| `latest`, `main` | 마지막 릴리스 |
+| `sha-<커밋>` | 그 커밋으로 만든 이미지 |
 
 ```bash
-# 릴리스 만들기 (개발 PC)
-git tag v$(date +%Y%m%d)-1 && git push origin v$(date +%Y%m%d)-1
-
-# data VM: .env 의 CONSOLE_TAG 를 새 태그로 바꾼 뒤
+# data VM: GitHub Releases 에서 버전을 고르고 .env 의 CONSOLE_TAG 를 바꾼 뒤
 docker compose pull api web && docker compose up -d api web
 ```
 

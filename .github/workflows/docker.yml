@@ -1,44 +1,42 @@
-# 테스트 → api·web 이미지 빌드 → GHCR 푸시
+# 테스트 → api·web 이미지 빌드 → GHCR 푸시 → 릴리스 자동 생성
 #
-# - PR: 테스트 + 빌드만 (푸시 안 함)
-# - main 푸시: ghcr.io/<owner>/<repo>-{api,web}:main, :sha-<짧은 커밋>
-# - 릴리스 태그 v<날짜>-<빌드번호> (예: v20261204-1) 푸시: 같은 이름의 이미지 태그 + :latest
-#     git tag v$(date +%Y%m%d)-1 && git push origin v$(date +%Y%m%d)-1
+# - PR: 테스트 + 빌드만 (푸시·릴리스 안 함)
+# - main 푸시(또는 main 에서 수동 실행): 릴리스 v<날짜>-<빌드번호> 자동 생성
+#     날짜 = 한국 시간 YYYYMMDD, 빌드번호 = 이 워크플로의 실행 번호(github.run_number, 계속 증가)
+#     이미지: ghcr.io/<owner>/<repo>-{api,web}:v20261204-42, :latest, :main, :sha-<짧은 커밋>
+#     이미지 푸시가 끝난 뒤 같은 이름의 git 태그 + GitHub Release(변경 내역 자동 작성)
+#   GITHUB_TOKEN 으로 만든 태그는 워크플로를 다시 트리거하지 않는다 → 중복 빌드 없음
 name: docker
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 concurrency:
   group: docker-${{ github.ref }}
-  cancel-in-progress: true
+  # main 은 끊지 않는다 (이미지 푸시·릴리스 도중 취소되면 태그만 빠진 이미지가 남는다)
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
+env:
+  IS_RELEASE: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
 jobs:
-  release-tag:
-    name: 릴리스 태그 형식 확인
-    if: startsWith(github.ref, 'refs/tags/')
+  version:
+    name: 버전 계산
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
     steps:
-      - name: v<YYYYMMDD>-<빌드번호> 인지 확인
-        env:
-          TAG: ${{ github.ref_name }}
+      - id: v
         run: |
-          if ! [[ "$TAG" =~ ^v([0-9]{8})-([1-9][0-9]*)$ ]]; then
-            echo "::error::릴리스 태그는 v<YYYYMMDD>-<빌드번호> 형식이어야 합니다 (예: v20261204-1). 받은 값: $TAG"
-            exit 1
-          fi
-          if ! date -d "${BASH_REMATCH[1]}" +%Y%m%d >/dev/null 2>&1 \
-             || [ "$(date -d "${BASH_REMATCH[1]}" +%Y%m%d)" != "${BASH_REMATCH[1]}" ]; then
-            echo "::error::태그의 날짜가 올바르지 않습니다: ${BASH_REMATCH[1]}"
-            exit 1
-          fi
+          tag="v$(TZ=Asia/Seoul date +%Y%m%d)-${{ github.run_number }}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "릴리스 버전: $tag (릴리스 여부: $IS_RELEASE)" >> "$GITHUB_STEP_SUMMARY"
 
   backend-test:
     name: backend 테스트
@@ -74,15 +72,13 @@ jobs:
 
   image:
     name: 이미지 ${{ matrix.name }}
-    needs: [release-tag, backend-test, frontend-check]
-    # release-tag 는 태그 푸시 때만 돈다 → 건너뛴 경우도 통과로 본다
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
+    needs: [version, backend-test, frontend-check]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - name: api
@@ -103,7 +99,7 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: GHCR 로그인
-        if: github.event_name != 'pull_request'
+        if: env.IS_RELEASE == 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -117,11 +113,13 @@ jobs:
           images: ${{ steps.image.outputs.name }}
           flavor: latest=false
           tags: |
-            type=ref,event=branch
             type=ref,event=pr
-            type=sha,prefix=sha-,enable=${{ github.ref == 'refs/heads/main' }}
-            type=match,pattern=^v\d{8}-\d+$,group=0
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=${{ needs.version.outputs.tag }},enable=${{ env.IS_RELEASE }}
+            type=raw,value=latest,enable=${{ env.IS_RELEASE }}
+            type=raw,value=main,enable=${{ env.IS_RELEASE }}
+            type=sha,prefix=sha-,enable=${{ env.IS_RELEASE }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.version.outputs.tag }}
 
       - name: 빌드·푸시
         uses: docker/build-push-action@v6
@@ -129,8 +127,42 @@ jobs:
           context: ${{ matrix.context }}
           build-args: ${{ matrix.build-args }}
           platforms: linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ env.IS_RELEASE == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  release:
+    name: 릴리스 생성
+    needs: [version, image]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: git 태그 + GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          # 같은 실행을 다시 돌리면(re-run) 실행 번호가 같다 → 이미 있으면 건너뜀
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "릴리스 $TAG 가 이미 있어 건너뜁니다" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          notes=$(printf '%s\n' \
+            "## 이미지" \
+            "" \
+            "- \`${image}-api:${TAG}\`" \
+            "- \`${image}-web:${TAG}\`" \
+            "" \
+            "data VM: \`.env\` 의 \`CONSOLE_TAG=${TAG}\` 후 \`docker compose pull api web && docker compose up -d api web\`")
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --notes "$notes" \
+            --generate-notes
+          echo "릴리스 $TAG 생성" >> "$GITHUB_STEP_SUMMARY"
