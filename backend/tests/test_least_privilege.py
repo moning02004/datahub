@@ -92,7 +92,7 @@ def test_ensure_console_database_bootstrap_order(monkeypatch):
     _patch(monkeypatch, fake)
     monkeypatch.setattr(pg_admin, "ensure_console_role", role)
     monkeypatch.setattr(pg_admin, "adopt_console_database", adopt)
-    asyncio.run(main.ensure_console_database())
+    asyncio.run(main.ensure_console_database())  # console DB 없음 → 장부 충돌 확인도 통과
     assert steps[0] == ("role", "console_app")
     assert fake.sql == ['CREATE DATABASE "console" OWNER "console_app"']
     assert steps[1] == ("adopt", "console", "console_app")
@@ -100,6 +100,34 @@ def test_ensure_console_database_bootstrap_order(monkeypatch):
     monkeypatch.setattr(s, "console_db_password", "not alnum!")
     with pytest.raises(RuntimeError):
         asyncio.run(main.ensure_console_database())
+
+
+def test_console_role_that_is_app_account_refuses_startup(monkeypatch):
+    """N7: CONSOLE_DB_USER 가 장부의 앱 계정 이름이면 그 역할을 덮어쓰기 전에 기동을 거부한다."""
+    s = get_settings()
+    monkeypatch.setattr(s, "console_database_url", None)
+    monkeypatch.setattr(s, "console_db_password", "Secret123")
+    monkeypatch.setattr(s, "console_db_user", "blog")
+    monkeypatch.setattr(s, "pg_superuser", "admin")
+
+    class Ledger(Fake):
+        async def fetchval(self, q, *a):
+            if "db_users WHERE" in q:
+                return 1 if a == ("blog",) else None
+            return True  # console DB·db_users 테이블 있음
+
+    fake = Ledger()
+    _patch(monkeypatch, fake)
+    touched = []
+
+    async def role(u, p):
+        touched.append(u)
+
+    monkeypatch.setattr(pg_admin, "ensure_console_role", role)
+    with pytest.raises(RuntimeError, match="앱 계정"):
+        asyncio.run(main.ensure_console_database())
+    assert touched == [] and fake.sql == []
+    assert asyncio.run(pg_admin.console_role_in_ledger("console", "console_app")) is False
 
 
 def _rule(type_, users, address, netmask=None, auth="scram-sha-256"):

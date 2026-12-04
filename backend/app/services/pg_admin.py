@@ -294,6 +294,19 @@ async def ensure_console_role(user: str, password: str) -> None:
         await c.execute(f"{'ALTER' if exists else 'CREATE'} ROLE {u} {attrs}")
 
 
+async def console_role_in_ledger(db: str, user: str) -> bool:
+    """CONSOLE_DB_USER 가 콘솔 장부(db_users)에 있는 앱 계정 이름이면 True.
+    ensure_console_role 은 같은 이름의 역할 속성·비밀번호를 덮어쓰고 console DB 소유자로 만든다 → 앱 계정을 빼앗지 않게
+    기동 전에 확인한다 (새 앱은 console- 접두어 예약으로 막히지만, 운영자가 설정을 기존 앱 계정 이름으로 바꾸는 경우)."""
+    async with connect() as c:
+        if not await c.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", db):
+            return False  # 첫 기동: 장부가 아직 없다
+    async with connect(db) as c:
+        if not await c.fetchval("SELECT to_regclass('public.db_users') IS NOT NULL"):
+            return False
+        return bool(await c.fetchval("SELECT 1 FROM public.db_users WHERE username = $1", user))
+
+
 _ALTER_KIND = {"r": "TABLE", "p": "TABLE", "f": "FOREIGN TABLE", "v": "VIEW", "m": "MATERIALIZED VIEW", "S": "SEQUENCE"}
 
 

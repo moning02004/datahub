@@ -71,6 +71,9 @@ async def ensure_console_database() -> None:
     if dedicated:
         if not (url.password or "").isalnum():
             raise RuntimeError("CONSOLE_DB_PASSWORD 는 영숫자만 쓸 수 있어요 (.env.example 의 생성 명령 참고)")
+        if await pg_admin.console_role_in_ledger(dbname, user):
+            raise RuntimeError(f"CONSOLE_DB_USER={user} 은(는) 콘솔에 등록된 앱 계정 이름이에요. 다른 이름을 쓰세요 "
+                               "(그대로 두면 그 계정의 비밀번호·속성을 덮어쓰고 콘솔 DB 소유자로 만든다)")
         await pg_admin.ensure_console_role(user, url.password)
     async with pg_admin.connect() as c:
         if not await c.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", dbname):
