@@ -63,7 +63,7 @@ frontend/
   lib/                 api.ts (fetch 래퍼, 401 → /login), server-api.ts (서버 컴포넌트용: 로그인 쿠키 전달),
                        types.ts, format.ts
   app/globals.css      디자인 토큰 + 공용 클래스 (라이트 기본 + [data-theme=dark] + OS 설정)
-docker-compose.yml     postgres, mysql, rustfs, api, web (api·web·postgres 는 GHCR 이미지·build 는 로컬 빌드용, 네트워크 대역 고정 CONSOLE_NET_SUBNET, api 고정 IP CONSOLE_API_IP)
+docker-compose.yml     init-dirs(데이터 폴더 소유자), postgres, mysql, rustfs, api, web (api·web·postgres 는 GHCR 이미지·build 는 로컬 빌드용, 네트워크 대역 고정 CONSOLE_NET_SUBNET, api 고정 IP CONSOLE_API_IP)
 deploy/postgres/       Dockerfile(postgres:18 + entrypoint-hba.sh), entrypoint-hba.sh: pg_hba 생성 (슈퍼유저·console_app 은 api 고정 IP 에서만)
                        → 스크립트를 고치면 이미지로 배포된다. VM 에 저장소 파일을 마운트하지 말 것
 .env.example
@@ -217,7 +217,7 @@ docker compose pull && docker compose up -d
 
 ## 주의할 점
 
-- RustFS 컨테이너는 UID 10001로 실행 → 데이터 폴더 `chown -R 10001:10001`. `RUSTFS_ACCESS_KEY`/`RUSTFS_SECRET_KEY`로 루트 계정이 잡히는 것 확인함 (1.0.7).
+- RustFS 컨테이너는 UID 10001로 실행 → 데이터 폴더 소유자는 compose 의 `init-dirs`(busybox, 한 번 실행)가 맞춘다. 운영자가 서버에서 mkdir·chown 하지 않게 하는 것이 원칙: 서버에 필요한 준비는 compose 안에 넣는다. `RUSTFS_ACCESS_KEY`/`RUSTFS_SECRET_KEY`로 루트 계정이 잡히는 것 확인함 (1.0.7).
 - RustFS 관리 API는 `/rustfs/admin/v3/*` (MinIO 호환 `/minio/admin/v3/*`도 응답). SigV4(service `s3`) 서명, 요청·응답 모두 평문 JSON (MinIO 처럼 암호화하지 않음). 버전을 올리면 다시 확인할 것.
 - Postgres 18 공식 이미지는 볼륨을 `/var/lib/postgresql`에 마운트한다 (데이터는 `18/docker` 하위).
 - MySQL 8.4는 `caching_sha2_password`가 기본. 오래된 클라이언트를 쓰는 앱은 접속 실패할 수 있음.

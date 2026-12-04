@@ -7,11 +7,12 @@ Next.js 16 + FastAPI + Postgres. 자세한 구조와 개발 규칙, 다음 작�
 
 ```bash
 cp .env.example .env && chmod 600 .env      # 비밀번호와 BIND_IP 채우기
-sudo mkdir -p /srv/{postgres,mysql,rustfs/data,rustfs/logs,volumes,backups}
-sudo chown -R 10001:10001 /srv/rustfs
 docker login ghcr.io                          # 패키지가 비공개면 (PAT, read:packages 권한)
 docker compose pull && docker compose up -d
 ```
+
+data VM 에는 `docker-compose.yml` 과 `.env` 만 있으면 된다. 데이터 폴더(`/srv/postgres`·`mysql`·`rustfs`·`volumes`·`backups`)는
+compose 가 만들고, RustFS 폴더 소유자(UID 10001)는 한 번 돌고 끝나는 `init-dirs` 서비스가 맞춘다.
 
 ### 이미지와 업데이트
 
