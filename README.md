@@ -9,8 +9,30 @@ Next.js 16 + FastAPI + Postgres. 자세한 구조와 개발 규칙, 다음 작�
 cp .env.example .env && chmod 600 .env      # 비밀번호와 BIND_IP 채우기
 sudo mkdir -p /srv/{postgres,mysql,rustfs/data,rustfs/logs,volumes,backups}
 sudo chown -R 10001:10001 /srv/rustfs
-docker compose up -d --build
+docker login ghcr.io                          # 패키지가 비공개면 (PAT, read:packages 권한)
+docker compose pull && docker compose up -d
 ```
+
+### 이미지와 업데이트
+
+api·web 이미지는 GitHub Actions(`.github/workflows/docker.yml`)가 빌드해서 GHCR 에 올린다.
+
+| 이미지 태그 | 언제 |
+|---|---|
+| `v<YYYYMMDD>-<빌드번호>` (예: `v20261204-1`) | 같은 이름의 git 태그를 푸시할 때 |
+| `latest` | 마지막 릴리스 태그 |
+| `main`, `sha-<커밋>` | main 에 푸시할 때마다 |
+
+```bash
+# 릴리스 만들기 (개발 PC)
+git tag v$(date +%Y%m%d)-1 && git push origin v$(date +%Y%m%d)-1
+
+# data VM: .env 의 CONSOLE_TAG 를 새 태그로 바꾼 뒤
+docker compose pull api web && docker compose up -d api web
+```
+
+되돌리기는 `CONSOLE_TAG` 를 이전 태그로 바꾸고 같은 명령. VM 에서 직접 빌드하려면 `docker compose up -d --build`
+(로컬 빌드가 같은 이미지 이름을 덮으므로, 다시 받아 쓰려면 `docker compose pull`).
 
 콘솔: `http://127.0.0.1:3000` (리버스 프록시 + SSO 뒤에 두고 사용)
 
@@ -46,7 +68,7 @@ api 는 기동할 때 남은 위험 설정을 로그에 `보안 점검:` 으로 
 3. 새로 마운트할 폴더: `sudo mkdir -p /srv/volumes /srv/backups`
 4. 네트워크 대역이 바뀌므로 컨테이너를 내렸다 올린다 (볼륨·데이터 폴더는 남는다):
    ```bash
-   docker compose down && docker compose up -d --build
+   docker compose down && docker compose pull && docker compose up -d
    docker compose logs api | grep -E '소유권|보안 점검'
    ```
    첫 기동 로그에 `console DB 객체 소유권을 console_app 로 옮김: …` 이 보이면 메타DB 이전 완료.
