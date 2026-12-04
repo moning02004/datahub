@@ -9,7 +9,7 @@ import asyncpg
 
 from ..config import get_settings
 from .limits import bounded
-from .naming import new_password, pg_ident
+from .naming import new_password, pg_ident, pg_scram_verifier
 
 
 @asynccontextmanager
@@ -53,10 +53,13 @@ async def database_sizes() -> dict[str, int]:
     return await bounded(_database_sizes())
 
 
+# 비밀번호는 평문 대신 SCRAM verifier 로 넘긴다 (naming.pg_scram_verifier — 서버 로그에 평문이 남지 않게)
+
+
 async def create_app_db(db: str, user: str, password: str) -> None:
     # CREATE DATABASE 는 트랜잭션 안에서 못 돌린다 → 문장 단위 실행
     async with connect() as c:
-        await c.execute(f"CREATE ROLE {pg_ident(user)} LOGIN PASSWORD '{password}'")
+        await c.execute(f"CREATE ROLE {pg_ident(user)} LOGIN PASSWORD '{pg_scram_verifier(password)}'")
         await c.execute(f"CREATE DATABASE {pg_ident(db)} OWNER {pg_ident(user)}")
         await c.execute(f"REVOKE ALL ON DATABASE {pg_ident(db)} FROM PUBLIC")
 
@@ -93,7 +96,7 @@ async def create_temp_login(member_of: str) -> tuple[str, str]:
     async with connect() as c:
         await c.execute(
             f"CREATE ROLE {pg_ident(role)} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
-            f"PASSWORD '{pw}' VALID UNTIL '{until}'"
+            f"PASSWORD '{pg_scram_verifier(pw)}' VALID UNTIL '{until}'"
         )
         await c.execute(f"GRANT {pg_ident(member_of)} TO {pg_ident(role)} WITH INHERIT TRUE, SET FALSE")
     return role, pw
@@ -150,7 +153,7 @@ async def create_owned_database(db: str, owner: str) -> None:
 
 async def create_login(user: str, password: str) -> None:
     async with connect() as c:
-        await c.execute(f"CREATE ROLE {pg_ident(user)} LOGIN PASSWORD '{password}'")
+        await c.execute(f"CREATE ROLE {pg_ident(user)} LOGIN PASSWORD '{pg_scram_verifier(password)}'")
 
 
 async def drop_login(user: str) -> None:
@@ -220,7 +223,7 @@ async def purge(db: str, owner: str, user: str) -> None:
 
 async def set_password(user: str, password: str) -> None:
     async with connect() as c:
-        await c.execute(f"ALTER ROLE {pg_ident(user)} PASSWORD '{password}'")
+        await c.execute(f"ALTER ROLE {pg_ident(user)} PASSWORD '{pg_scram_verifier(password)}'")
 
 
 
