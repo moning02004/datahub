@@ -15,8 +15,9 @@ docker compose pull && docker compose up -d
 
 ### 이미지와 업데이트
 
-api·web 이미지는 GitHub Actions(`.github/workflows/docker.yml`)가 빌드해서 GHCR 에 올리고, **main 에 푸시될 때마다 릴리스를 자동으로 만든다**
+api·web·postgres 이미지는 GitHub Actions(`.github/workflows/docker.yml`)가 빌드해서 GHCR 에 올리고, **main 에 푸시될 때마다 릴리스를 자동으로 만든다**
 (테스트 → 이미지 푸시 → git 태그 + GitHub Release). PR 은 테스트·빌드만 한다.
+postgres 는 공식 `postgres:18` 에 pg_hba 생성 엔트리포인트를 넣은 이미지라, data VM 에는 `docker-compose.yml` 과 `.env` 만 있으면 된다.
 
 | 이미지 태그 | 뜻 |
 |---|---|
@@ -26,7 +27,7 @@ api·web 이미지는 GitHub Actions(`.github/workflows/docker.yml`)가 빌드�
 
 ```bash
 # data VM: GitHub Releases 에서 버전을 고르고 .env 의 CONSOLE_TAG 를 바꾼 뒤
-docker compose pull api web && docker compose up -d api web
+docker compose pull && docker compose up -d
 ```
 
 되돌리기는 `CONSOLE_TAG` 를 이전 태그로 바꾸고 같은 명령. VM 에서 직접 빌드하려면 `docker compose up -d --build`
@@ -49,7 +50,7 @@ compose 대역 전체(`/24`)가 아니라 api IP 하나만 허용하는 이유: 
 주소가 들어 있어, 호스트를 거쳐 published 포트로 들어오는 연결(Docker Desktop 은 전부, Linux 는 docker-proxy·헤어핀 등)이
 그 주소로 보여 허용됐다. api 고정 IP 는 `CONSOLE_NET_DYNAMIC`(다른 컨테이너 동적 할당 범위) 밖에 둔다.
 
-pg_hba 는 데이터 폴더의 파일 대신 `deploy/postgres/entrypoint-hba.sh` 가 기동할 때 만드는 파일(`hba_file`)을 쓴다.
+pg_hba 는 데이터 폴더의 파일 대신 `deploy/postgres/entrypoint-hba.sh`(postgres 이미지에 들어 있음)가 기동할 때 만드는 파일(`hba_file`)을 쓴다.
 api 는 기동할 때 남은 위험 설정을 로그에 `보안 점검:` 으로 경고한다 (바꾸지는 않음).
 
 ### 이전 절차 (data VM, 데이터는 그대로)

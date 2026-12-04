@@ -1,9 +1,9 @@
-# 테스트 → api·web 이미지 빌드 → GHCR 푸시 → 릴리스 자동 생성
+# 테스트 → api·web·postgres 이미지 빌드 → GHCR 푸시 → 릴리스 자동 생성
 #
 # - PR: 테스트 + 빌드만 (푸시·릴리스 안 함)
 # - main 푸시(또는 main 에서 수동 실행): 릴리스 v<날짜>-<빌드번호> 자동 생성
 #     날짜 = 한국 시간 YYYYMMDD, 빌드번호 = 이 워크플로의 실행 번호(github.run_number, 계속 증가)
-#     이미지: ghcr.io/<owner>/<repo>-{api,web}:v20261204-42, :latest, :main, :sha-<짧은 커밋>
+#     이미지: ghcr.io/<owner>/<repo>-{api,web,postgres}:v20261204-42, :latest, :main, :sha-<짧은 커밋>
 #     이미지 푸시가 끝난 뒤 같은 이름의 git 태그 + GitHub Release(변경 내역 자동 작성)
 #   GITHUB_TOKEN 으로 만든 태그는 워크플로를 다시 트리거하지 않는다 → 중복 빌드 없음
 name: docker
@@ -89,6 +89,10 @@ jobs:
             # next.config 의 rewrites 대상은 빌드 때 고정된다 (docker-compose.yml 과 같은 값)
             build-args: |
               API_INTERNAL_URL=http://api:8000
+          - name: postgres
+            # postgres:18 + pg_hba 생성 엔트리포인트 → VM 에 저장소 파일이 필요 없게
+            context: deploy/postgres
+            build-args: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -158,8 +162,9 @@ jobs:
             "" \
             "- \`${image}-api:${TAG}\`" \
             "- \`${image}-web:${TAG}\`" \
+            "- \`${image}-postgres:${TAG}\`" \
             "" \
-            "data VM: \`.env\` 의 \`CONSOLE_TAG=${TAG}\` 후 \`docker compose pull api web && docker compose up -d api web\`")
+            "data VM: \`.env\` 의 \`CONSOLE_TAG=${TAG}\` 후 \`docker compose pull && docker compose up -d\`")
           gh release create "$TAG" \
             --target "$GITHUB_SHA" \
             --title "$TAG" \

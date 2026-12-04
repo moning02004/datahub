@@ -17,7 +17,9 @@ networks:
 
 services:
   postgres:
-    image: postgres:18
+    # postgres:18 + pg_hba 생성 엔트리포인트 (deploy/postgres/Dockerfile). CI 가 api·web 과 같은 태그로 올린다
+    image: ${CONSOLE_IMAGE:-ghcr.io/moning02004/datahub}-postgres:${CONSOLE_TAG:-latest}
+    build: ./deploy/postgres
     container_name: postgres
     restart: unless-stopped
     environment:
@@ -25,16 +27,14 @@ services:
       POSTGRES_PASSWORD: ${PG_SUPERPASS}
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
       TZ: Asia/Seoul
-      # pg_hba 생성용 (deploy/postgres/entrypoint-hba.sh): 관리자 역할은 api 고정 IP 에서만
+      # pg_hba 생성용 (이미지 안의 entrypoint-hba.sh): 관리자 역할은 api 고정 IP 에서만
       CONSOLE_API_IP: ${CONSOLE_API_IP:-172.30.30.10}
       CONSOLE_DB_USER: ${CONSOLE_DB_USER:-console_app}
       PG_ADMIN_CIDR: ${PG_ADMIN_CIDR:-}
-    entrypoint: ["/bin/sh", "/deploy/entrypoint-hba.sh"]
     command: ["postgres", "-c", "shared_buffers=${PG_SHARED_BUFFERS:-1GB}", "-c", "max_connections=200"]
     ports: ["${BIND_IP}:5432:5432"]
     volumes:
       - ${DATA_ROOT_HOST:-/srv}/postgres:/var/lib/postgresql   # PG18+: /var/lib/postgresql 에 마운트
-      - ./deploy/postgres:/deploy:ro
     shm_size: 256mb
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${PG_SUPERUSER}"]
