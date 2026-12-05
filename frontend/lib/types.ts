@@ -26,8 +26,12 @@ export interface Bucket {
   created_at: string;
   /** 공개 버킷이면 객체 URL 앞부분: `${public_url}/${key}` */
   public_url: string | null;
+  /** 이전 버전까지 포함한 디스크 사용량 */
   bytes: number | null;
+  /** 지금 보이는 파일 수 */
   objects: number | null;
+  /** 버저닝 버킷: 이전 버전 보관 일수 (0 = 계속 보관) */
+  version_days: number | null;
 }
 
 export interface BucketSpec { suffix: string; access: BucketAccess; versioning: boolean }
@@ -101,6 +105,9 @@ export interface KeyItem extends AccessKey { app: string }
 export interface DatabaseItem { engine: Engine; name: string; bytes: number; app: string | null }
 export interface BucketListItem { name: string; app: string | null; access: BucketAccess | null; bytes: number | null; objects: number | null }
 
+export interface ObjectVersion { version_id: string; size: number; last_modified: string; latest: boolean; delete_marker: boolean }
+export interface DeletedObject { key: string; deleted_at: string }
+export interface Deleted { objects: DeletedObject[]; truncated: boolean }
 export interface Browse { bucket: string; prefix: string; prefixes: string[]; objects: ObjectEntry[]; next_token: string | null }
 
 export interface GrantIn { database: string; role: GrantRole }

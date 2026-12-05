@@ -70,19 +70,21 @@ def list_buckets() -> list[str]:
 
 
 def bucket_usage(bucket: str, deadline: float | None = None) -> tuple[int, int]:
-    """(bytes, objects). 객체 전체를 나열하므로 큰 버킷에선 느리다.
+    """(bytes, objects). bytes 는 이전 버전까지 포함한 실제 디스크 사용량, objects 는 지금 보이는 파일 수.
+    버전 목록(ListObjectVersions)을 나열한다 — 버저닝이 없는 버킷도 버전 하나("null")씩으로 나온다 (RustFS 확인함).
+    객체 전체를 나열하므로 큰 버킷에선 느리다.
     deadline(time.monotonic 기준)을 넘기면 TimeoutError — 호출한 쪽이 기다리기를 포기해도
     스레드가 큰 버킷을 끝까지 나열하며 스레드 풀을 붙잡지 않게 한다.
     TODO(next): 캐시 + 백그라운드 갱신, 또는 RustFS 지표/관리 API 사용."""
     if deadline is None:
         deadline = time.monotonic() + get_settings().external_timeout
     size = count = 0
-    for page in quick_client().get_paginator("list_objects_v2").paginate(Bucket=bucket):
+    for page in quick_client().get_paginator("list_object_versions").paginate(Bucket=bucket):
         if time.monotonic() > deadline:
             raise TimeoutError(f"bucket_usage {bucket}")
-        for obj in page.get("Contents", []):
-            size += obj["Size"]
-            count += 1
+        for v in page.get("Versions", []):
+            size += v["Size"]
+            count += v["IsLatest"]
     return size, count
 
 
@@ -108,7 +110,25 @@ def create_bucket(bucket: str, versioning: bool = False) -> None:
         raise ResourceExists(f"버킷 {bucket} 이(가) 이미 있어요")
     client().create_bucket(Bucket=bucket)
     if versioning:
-        client().put_bucket_versioning(Bucket=bucket, VersioningConfiguration={"Status": "Enabled"})
+        enable_versioning(bucket)
+
+
+VERSION_RULE_ID = "console-old-versions"
+
+
+def enable_versioning(bucket: str) -> None:
+    """버저닝 켜기 + 이전 버전 보관 규칙 (BUCKET_VERSION_DAYS 지나면 지움, 남은 삭제 표시도 정리).
+    S3 버저닝은 끌 수 없다(일시 중지만) → 콘솔도 켜기만 한다. 이미 켜진 버킷에 다시 불러도 된다 (규칙만 다시 씀).
+    수명 주기 설정은 통째로 바뀌므로 콘솔 밖에서 넣은 규칙이 있으면 사라진다 (콘솔 버킷엔 다른 규칙을 두지 않는다)."""
+    c = client()
+    c.put_bucket_versioning(Bucket=bucket, VersioningConfiguration={"Status": "Enabled"})
+    days = get_settings().bucket_version_days
+    if days > 0:
+        c.put_bucket_lifecycle_configuration(Bucket=bucket, LifecycleConfiguration={"Rules": [{
+            "ID": VERSION_RULE_ID, "Status": "Enabled", "Filter": {"Prefix": ""},
+            "NoncurrentVersionExpiration": {"NoncurrentDays": days},
+            "Expiration": {"ExpiredObjectDeleteMarker": True},
+        }]})
 
 
 def delete_bucket(bucket: str) -> None:
@@ -170,6 +190,70 @@ def delete_object(bucket: str, key: str) -> None:
     client().delete_object(Bucket=bucket, Key=key)
 
 
+MAX_VERSIONS = 200
+
+
+def object_versions(bucket: str, key: str) -> list[dict]:
+    """파일 하나의 버전들 (최신 먼저). 지운 기록(삭제 표시)도 delete_marker=True 로 함께. 최대 MAX_VERSIONS 개."""
+    out: list[dict] = []
+    params = {"Bucket": bucket, "Prefix": key, "MaxKeys": 1000}
+    while True:
+        r = client().list_object_versions(**params)
+        for v in r.get("Versions", []):
+            if v["Key"] == key:  # Prefix 라서 key 로 시작하는 다른 파일도 섞인다
+                out.append({"version_id": v["VersionId"], "size": v["Size"], "last_modified": v["LastModified"],
+                            "latest": v["IsLatest"], "delete_marker": False})
+        for m in r.get("DeleteMarkers", []):
+            if m["Key"] == key:
+                out.append({"version_id": m["VersionId"], "size": 0, "last_modified": m["LastModified"],
+                            "latest": m["IsLatest"], "delete_marker": True})
+        if len(out) >= MAX_VERSIONS or not r.get("IsTruncated") or r.get("NextKeyMarker") != key:
+            break
+        params.update(KeyMarker=r["NextKeyMarker"], VersionIdMarker=r["NextVersionIdMarker"])
+    out.sort(key=lambda x: (not x["latest"], -x["last_modified"].timestamp()))
+    return out[:MAX_VERSIONS]
+
+
+def deleted_objects(bucket: str, prefix: str = "", limit: int = 200) -> dict:
+    """prefix 바로 아래에서 지워진 파일 (최신 버전이 삭제 표시인 것). 되살릴 수 있다.
+    삭제 표시만 따로 고를 수 없어 버전 전체를 훑는다 → EXTERNAL_TIMEOUT 안에서 limit 개까지."""
+    deadline = time.monotonic() + get_settings().external_timeout
+    found: list[dict] = []
+    truncated = False
+    params = {"Bucket": bucket, "Prefix": prefix, "Delimiter": "/", "MaxKeys": 1000}
+    while True:
+        r = client().list_object_versions(**params)
+        for m in r.get("DeleteMarkers", []):
+            if m["IsLatest"] and m["Key"] != prefix:
+                found.append({"key": m["Key"], "deleted_at": m["LastModified"]})
+        if not r.get("IsTruncated"):
+            break
+        if len(found) >= limit or time.monotonic() > deadline:
+            truncated = True
+            break
+        params.update(KeyMarker=r["NextKeyMarker"], VersionIdMarker=r.get("NextVersionIdMarker") or "")
+    found.sort(key=lambda x: x["deleted_at"], reverse=True)
+    return {"objects": found[:limit], "truncated": truncated or len(found) > limit}
+
+
+def restore_version(bucket: str, key: str, version_id: str) -> None:
+    """이전 버전을 복사해 최신으로 (이전 버전들은 그대로 남는다). 큰 파일은 boto3 가 분할 복사."""
+    client().copy({"Bucket": bucket, "Key": key, "VersionId": version_id}, bucket, key)
+
+
+def undelete(bucket: str, key: str) -> None:
+    """지운 파일 되살리기 = 최신 삭제 표시를 지운다 (바로 전 버전이 다시 보인다)."""
+    latest = next((v for v in object_versions(bucket, key) if v["latest"]), None)
+    if not latest or not latest["delete_marker"]:
+        raise ObjectNotFound(key)
+    client().delete_object(Bucket=bucket, Key=key, VersionId=latest["version_id"])
+
+
+def delete_version(bucket: str, key: str, version_id: str) -> None:
+    """버전 하나를 영구 삭제 (되돌릴 수 없음)."""
+    client().delete_object(Bucket=bucket, Key=key, VersionId=version_id)
+
+
 def object_exists(bucket: str, key: str) -> bool:
     try:
         client().head_object(Bucket=bucket, Key=key)
@@ -184,15 +268,18 @@ class ObjectNotFound(Exception):
     pass
 
 
-def presign_get(bucket: str, key: str, expires: int, download: bool = False) -> tuple[str, datetime]:
-    """비공개 객체를 잠깐 공개하는 서명 URL. 객체가 없으면 ObjectNotFound."""
+def presign_get(bucket: str, key: str, expires: int, download: bool = False,
+                version_id: str | None = None) -> tuple[str, datetime]:
+    """비공개 객체를 잠깐 공개하는 서명 URL. 객체가 없으면 ObjectNotFound. version_id 면 그 버전."""
+    params = {"Bucket": bucket, "Key": key}
+    if version_id:
+        params["VersionId"] = version_id
     try:
-        client().head_object(Bucket=bucket, Key=key)
+        client().head_object(**params)
     except ClientError as e:
-        if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+        if e.response.get("Error", {}).get("Code") in ("400", "404", "405", "NoSuchKey", "NotFound", "NoSuchVersion", "MethodNotAllowed"):
             raise ObjectNotFound(key) from e
         raise
-    params = {"Bucket": bucket, "Key": key}
     if download:
         name = key.rsplit("/", 1)[-1]
         ascii_name = name.encode("ascii", "replace").decode().replace('"', "").replace("?", "_") or "download"

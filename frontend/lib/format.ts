@@ -17,8 +17,8 @@ export function sumOrNull(...xs: (number | null | undefined)[]): number | null {
   return xs.some((x) => x == null) ? null : xs.reduce<number>((a, x) => a + (x as number), 0);
 }
 
-export function when(iso: string): string {
-  return new Date(iso).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" });
+export function when(iso: string, seconds = false): string {
+  return new Date(iso).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: seconds ? "medium" : "short" });
 }
 
 /** "3분 전" 같은 상대 시간 */

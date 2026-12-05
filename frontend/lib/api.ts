@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import type {
   AppCreate, AppCreated, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
-  DbUserSecret, KeyCreate, KeyCreated, KeyItem, Me, ObjectEntry, OpProgress, Overview, PresignRequest, Presigned, RestoreJob,
+  Deleted, DbUserSecret, KeyCreate, KeyCreated, KeyItem, Me, ObjectEntry, ObjectVersion, OpProgress, Overview, PresignRequest, Presigned, RestoreJob,
   RestoreMode,
 } from "./types";
 
@@ -87,8 +87,19 @@ export const api = {
     if (token) p.set("token", token);
     return req<Browse>(`/apps/${enc(app)}/buckets/${enc(bucket)}/browse?${p}`);
   },
-  downloadUrl: (app: string, bucket: string, key: string, inline = false) =>
-    req<Presigned>(`/apps/${enc(app)}/buckets/${enc(bucket)}/download-url?key=${enc(key)}&inline=${inline}`),
+  downloadUrl: (app: string, bucket: string, key: string, inline = false, versionId?: string) =>
+    req<Presigned>(`/apps/${enc(app)}/buckets/${enc(bucket)}/download-url?key=${enc(key)}&inline=${inline}${versionId ? `&version_id=${enc(versionId)}` : ""}`),
+  enableVersioning: (app: string, bucket: string) => req<Bucket>(`/apps/${enc(app)}/buckets/${enc(bucket)}/versioning`, { method: "PUT" }),
+  objectVersions: (app: string, bucket: string, key: string) =>
+    req<ObjectVersion[]>(`/apps/${enc(app)}/buckets/${enc(bucket)}/versions?key=${enc(key)}`),
+  deletedObjects: (app: string, bucket: string, prefix = "") =>
+    req<Deleted>(`/apps/${enc(app)}/buckets/${enc(bucket)}/deleted?prefix=${enc(prefix)}`),
+  restoreVersion: (app: string, bucket: string, key: string, versionId: string) =>
+    req<void>(`/apps/${enc(app)}/buckets/${enc(bucket)}/versions/restore`, post({ key, version_id: versionId })),
+  undeleteObject: (app: string, bucket: string, key: string) =>
+    req<void>(`/apps/${enc(app)}/buckets/${enc(bucket)}/undelete`, post({ key })),
+  deleteVersion: (app: string, bucket: string, key: string, versionId: string) =>
+    req<void>(`/apps/${enc(app)}/buckets/${enc(bucket)}/versions?key=${enc(key)}&version_id=${enc(versionId)}`, { method: "DELETE" }),
   deleteObject: (app: string, bucket: string, key: string) =>
     req<void>(`/apps/${enc(app)}/buckets/${enc(bucket)}/objects?key=${enc(key)}`, { method: "DELETE" }),
   presign: (app: string, bucket: string, body: PresignRequest) => req<Presigned>(`/apps/${enc(app)}/buckets/${enc(bucket)}/presign`, post(body)),

@@ -7,7 +7,7 @@ import { api, ApiError } from "@/lib/api";
 import { bytes, measured, when } from "@/lib/format";
 import type { Bucket, BucketAccess, ObjectEntry, Presigned } from "@/lib/types";
 import Dialog from "./Dialog";
-import { IconCheck, IconCopy, IconFolder, IconGlobe, IconLink, IconLock, IconPlus } from "./Icons";
+import { IconCheck, IconCopy, IconFolder, IconGlobe, IconHistory, IconLink, IconLock, IconPlus } from "./Icons";
 import { OpSteps, useOpProgress } from "./OpProgress";
 import RowMenu from "./RowMenu";
 
@@ -20,7 +20,11 @@ const EXPIRY = [
 ];
 const errText = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
 
-type Modal = { kind: "add" } | { kind: "presign"; bucket: string } | null;
+type Modal = { kind: "add" } | { kind: "presign"; bucket: string } | { kind: "versioning"; bucket: string } | null;
+
+/** 버저닝 설명 (이전 버전 보관 기간) */
+export const versionHint = (days: number | null | undefined) =>
+  days ? `덮어쓰거나 지운 파일을 ${days}일 동안 되살릴 수 있어요` : "덮어쓰거나 지운 파일을 되살릴 수 있어요";
 
 export default function BucketsPanel({ app, buckets }: { app: string; buckets: Bucket[] }) {
   const [modal, setModal] = useState<Modal>(null);
@@ -50,7 +54,7 @@ export default function BucketsPanel({ app, buckets }: { app: string; buckets: B
                     </td>
                     <td>
                       <span className={`badge ${pub ? "badge-warn" : ""}`}>{pub ? <IconGlobe size={12} /> : <IconLock size={12} />}{pub ? "공개 읽기" : "비공개"}</span>
-                      {b.versioning && <span className="badge" style={{ marginLeft: 6 }}>버저닝</span>}
+                      {b.versioning && <span className="badge" style={{ marginLeft: 6 }} title={versionHint(b.version_days)}>버저닝</span>}
                     </td>
                     <td className="t-right num">{measured(b.bytes)}</td>
                     <td className="t-right num">{b.objects?.toLocaleString() ?? "—"}</td>
@@ -60,6 +64,8 @@ export default function BucketsPanel({ app, buckets }: { app: string; buckets: B
                         !pub && { label: "임시 공개 링크 만들기", icon: <IconLink size={15} />, onSelect: () => setModal({ kind: "presign", bucket: b.name }) },
                         pub && !!b.public_url && { label: "공개 주소 복사", icon: <IconGlobe size={15} />, copy: `${b.public_url}/` },
                         { label: "버킷 이름 복사", icon: <IconCopy size={15} />, copy: b.name },
+                        !b.versioning && "divider",
+                        !b.versioning && { label: "버저닝 켜기", icon: <IconHistory size={15} />, onSelect: () => setModal({ kind: "versioning", bucket: b.name }) },
                       ]} />
                     </td>
                   </tr>
@@ -72,7 +78,34 @@ export default function BucketsPanel({ app, buckets }: { app: string; buckets: B
 
       {modal?.kind === "add" && <AddBucketDialog app={app} onClose={close} />}
       {modal?.kind === "presign" && <PresignDialog app={app} bucket={modal.bucket} onClose={close} />}
+      {modal?.kind === "versioning" && <VersioningDialog app={app} bucket={modal.bucket} onClose={close} />}
     </section>
+  );
+}
+
+function VersioningDialog({ app, bucket, onClose }: { app: string; bucket: string; onClose: () => void }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Dialog open onClose={onClose} busy={busy} title="버저닝 켜기"
+      description={<><span className="mono">{bucket}</span> 의 파일을 덮어쓰거나 지워도 이전 버전이 남아요.</>}
+      footer={<>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>취소</button>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={async () => {
+          setBusy(true); setError(null);
+          try { await api.enableVersioning(app, bucket); onClose(); router.refresh(); }
+          catch (e) { setError(errText(e)); }
+          finally { setBusy(false); }
+        }}>{busy ? "켜는 중…" : "켜기"}</button>
+      </>}>
+      <ul className="small" style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 6 }}>
+        <li>켠 뒤에는 끌 수 없어요 (S3 와 같아요).</li>
+        <li>이전 버전도 디스크를 써요. 보관 기간이 지나면 자동으로 지워져요.</li>
+        <li>켜기 전에 덮어쓰거나 지운 파일은 되살릴 수 없어요.</li>
+      </ul>
+      {error && <div className="notice notice-danger" role="alert">{error}</div>}
+    </Dialog>
   );
 }
 
@@ -127,7 +160,7 @@ function AddBucketDialog({ app, onClose }: { app: string; onClose: () => void })
             <div><div className="choice-title">공개 읽기</div><div className="choice-desc">주소를 아는 누구나 읽기. 이미지·정적 파일용.</div></div></label>
         </div>
       </div>
-      <label className="inline" style={{ gap: 10 }}><input type="checkbox" checked={versioning} onChange={(e) => setVersioning(e.target.checked)} /> 버저닝 <span className="hint">덮어쓰거나 지운 파일 되살리기</span></label>
+      <label className="inline" style={{ gap: 10 }}><input type="checkbox" checked={versioning} onChange={(e) => setVersioning(e.target.checked)} /> 버저닝 <span className="hint">덮어쓰거나 지운 파일 되살리기{access === "public" ? " · 이전 버전은 공개되지 않아요" : ""}</span></label>
       </fieldset>}
       <OpSteps steps={progress.steps} running={progress.running} elapsed={progress.elapsed} />
       {error && <div className="notice notice-danger" role="alert">{error}</div>}

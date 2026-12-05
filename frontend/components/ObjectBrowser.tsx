@@ -2,20 +2,22 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError, uploadObject } from "@/lib/api";
 import { bytes, when } from "@/lib/format";
-import type { Browse, Bucket } from "@/lib/types";
-import { PresignDialog } from "./BucketsPanel";
+import type { Browse, Bucket, Deleted } from "@/lib/types";
+import { PresignDialog, versionHint } from "./BucketsPanel";
 import Dialog from "./Dialog";
-import { IconCheck, IconCopy, IconDownload, IconEye, IconFolder, IconGlobe, IconLink, IconTrash, IconUpload, IconX } from "./Icons";
+import { IconCheck, IconCopy, IconDownload, IconEye, IconFolder, IconGlobe, IconHistory, IconLink, IconRefresh, IconTrash, IconUpload, IconX } from "./Icons";
 import RowMenu from "./RowMenu";
+import VersionsDialog from "./VersionsDialog";
 
 const IMAGE_RE = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
 const errText = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
 
 type Up = { name: string; key: string; file: File; loaded: number; total: number; status: "wait" | "up" | "done" | "conflict" | "error"; error?: string };
-type Modal = { kind: "preview"; key: string; url: string } | { kind: "delete"; key: string } | { kind: "presign"; key: string } | { kind: "folder" } | null;
+type Modal = { kind: "preview"; key: string; url: string } | { kind: "delete"; key: string } | { kind: "presign"; key: string } | { kind: "folder" }
+  | { kind: "versions"; key: string } | null;
 
 export default function ObjectBrowser({ app, bucket, data, nextHref }: { app: string; bucket: Bucket; data: Browse; nextHref: string | null }) {
   const router = useRouter();
@@ -27,6 +29,10 @@ export default function ObjectBrowser({ app, bucket, data, nextHref }: { app: st
   const [ups, setUps] = useState<Up[]>([]);
   const [drag, setDrag] = useState(false);
   const [folder, setFolder] = useState("");
+  // 지운 파일 (버저닝 버킷): 켜면 이 폴더에서 지워졌지만 되살릴 수 있는 파일을 아래에 보여 준다
+  const [showDeleted, setShowDeleted] = useState(false);
+  const [deleted, setDeleted] = useState<Deleted | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const prefix = data.prefix;
   const href = (p: string) => `/apps/${app}/buckets/${bucket.name}${p ? `?prefix=${encodeURIComponent(p)}` : ""}`;
@@ -35,6 +41,28 @@ export default function ObjectBrowser({ app, bucket, data, nextHref }: { app: st
   const folders = data.prefixes.filter((p) => !f || base(p).toLowerCase().includes(f));
   const files = data.objects.filter((o) => !f || base(o.key).toLowerCase().includes(f));
   const crumbs = prefix.split("/").filter(Boolean);
+  const versioned = bucket.versioning;
+
+  async function loadDeleted() {
+    try { setDeleted(await api.deletedObjects(app, bucket.name, prefix)); }
+    catch (e) { setError(errText(e)); setDeleted({ objects: [], truncated: false }); }
+  }
+  useEffect(() => {
+    setDeleted(null);
+    if (showDeleted) void loadDeleted();
+  }, [showDeleted, prefix]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** 되살리기·되돌리기 뒤: 파일 목록과 (보고 있으면) 지운 파일 목록을 다시 읽는다 */
+  function changed() {
+    router.refresh();
+    if (showDeleted) void loadDeleted();
+  }
+
+  async function undelete(key: string) {
+    setError(null); setNotice(null);
+    try { await api.undeleteObject(app, bucket.name, key); setNotice(`${base(key)} 을(를) 되살렸어요.`); changed(); }
+    catch (e) { setError(errText(e)); }
+  }
 
   async function open(key: string, inline: boolean) {
     setError(null);
@@ -94,6 +122,10 @@ export default function ObjectBrowser({ app, bucket, data, nextHref }: { app: st
         </nav>
         <div className="inline" style={{ gap: 8 }}>
           <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="이 폴더에서 찾기" style={{ width: 200, height: 32 }} aria-label="이 폴더에서 찾기" />
+          {versioned && (
+            <button type="button" className="btn btn-sm" aria-pressed={showDeleted}
+              title={versionHint(bucket.version_days)} onClick={() => setShowDeleted((v) => !v)}><IconHistory size={14} /> 지운 파일</button>
+          )}
           <button type="button" className="btn btn-sm" onClick={() => { setFolder(""); setModal({ kind: "folder" }); }}>새 폴더</button>
           <button type="button" className="btn btn-primary btn-sm" onClick={() => inputRef.current?.click()}><IconUpload size={14} /> 업로드</button>
           <input ref={inputRef} type="file" multiple className="sr-only" onChange={(e) => pick(e.target.files)} />
@@ -124,6 +156,7 @@ export default function ObjectBrowser({ app, bucket, data, nextHref }: { app: st
         </div>
       )}
       {error && <div className="notice notice-danger" role="alert" style={{ margin: "0 20px 14px" }}>{error}</div>}
+      {notice && <div className="notice notice-ok" style={{ margin: "0 20px 14px" }}>{notice}</div>}
 
       {folders.length === 0 && files.length === 0 ? (
         <div className="empty">
@@ -165,6 +198,7 @@ export default function ObjectBrowser({ app, bucket, data, nextHref }: { app: st
                         ? { label: "공개 주소 복사", icon: <IconGlobe size={15} />, copy: `${bucket.public_url}/${o.key.split("/").map(encodeURIComponent).join("/")}` }
                         : { label: "임시 공개 링크 만들기", icon: <IconLink size={15} />, onSelect: () => setModal({ kind: "presign", key: o.key }) },
                       { label: "경로 복사", icon: <IconCopy size={15} />, copy: o.key },
+                      versioned && { label: "이전 버전", icon: <IconHistory size={15} />, onSelect: () => setModal({ kind: "versions", key: o.key }) },
                       "divider",
                       { label: "삭제", icon: <IconTrash size={15} />, danger: true, onSelect: () => setModal({ kind: "delete", key: o.key }) },
                     ]} />
@@ -173,6 +207,36 @@ export default function ObjectBrowser({ app, bucket, data, nextHref }: { app: st
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {showDeleted && (
+        <div style={{ borderTop: "1px solid var(--line)" }}>
+          <div className="between" style={{ padding: "14px 20px 6px" }}>
+            <div><b className="small">지운 파일</b> <span className="xs muted">{versionHint(bucket.version_days)}</span></div>
+          </div>
+          {deleted === null ? <div className="small muted" style={{ padding: "6px 20px 16px" }}>불러오는 중…</div>
+            : deleted.objects.length === 0 ? <div className="small muted" style={{ padding: "6px 20px 16px" }}>이 폴더에 지운 파일이 없어요.</div> : (
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>이름</th><th>지운 날</th><th className="actions"><span className="sr-only">작업</span></th></tr></thead>
+                <tbody>
+                  {deleted.objects.map((d) => (
+                    <tr key={d.key}>
+                      <td><span className="inline muted" style={{ gap: 10, textDecoration: "line-through" }}><FileIcon image={IMAGE_RE.test(d.key)} />{base(d.key)}</span></td>
+                      <td className="small muted">{when(d.deleted_at)}</td>
+                      <td className="actions">
+                        <RowMenu label={`${base(d.key)} 작업`} items={[
+                          { label: "되살리기", icon: <IconRefresh size={15} />, onSelect: () => undelete(d.key) },
+                          { label: "이전 버전", icon: <IconHistory size={15} />, onSelect: () => setModal({ kind: "versions", key: d.key }) },
+                        ]} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {deleted?.truncated && <div className="xs muted" style={{ padding: "0 20px 14px" }}>더 있을 수 있어요 (한 번에 200개까지 보여요).</div>}
         </div>
       )}
       {nextHref && (
@@ -209,7 +273,7 @@ export default function ObjectBrowser({ app, bucket, data, nextHref }: { app: st
             finally { setBusy(false); }
           }}>{busy ? "삭제 중…" : "삭제"}</button>
         </>}>
-        <div className="notice">{bucket.versioning ? "버저닝이 켜진 버킷이라 이전 버전은 남아 있어요." : "지운 파일은 되살릴 수 없어요."}</div>
+        <div className="notice">{versioned ? `버저닝이 켜진 버킷이에요. ${versionHint(bucket.version_days)} ("지운 파일").` : "지운 파일은 되살릴 수 없어요."}</div>
       </Dialog>
 
       <Dialog open={modal?.kind === "folder"} onClose={() => setModal(null)} title="새 폴더"
@@ -225,6 +289,7 @@ export default function ObjectBrowser({ app, bucket, data, nextHref }: { app: st
       </Dialog>
 
       {modal?.kind === "presign" && <PresignDialog app={app} bucket={bucket.name} initialKey={modal.key} onClose={() => setModal(null)} />}
+      {modal?.kind === "versions" && <VersionsDialog app={app} bucket={bucket.name} objKey={modal.key} onClose={() => setModal(null)} onChanged={changed} />}
     </section>
   );
 }

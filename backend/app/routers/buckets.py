@@ -6,9 +6,14 @@
 - 공개(public): 익명 GetObject 허용 버킷 정책. 객체 URL 을 아는 누구나 읽을 수 있다 (목록 조회는 불가).
 - 비공개(private): 정책 없음. 필요할 때 서명 URL 로 특정 객체만 잠깐(최대 7일) 공개한다.
   서명 URL 은 만료 전에는 회수할 수 없다 → 짧게 쓰고, 발급은 감사 로그에 남긴다.
+
+버저닝: 만들 때 켜거나 나중에 켤 수 있고 끌 수는 없다 (S3 와 같음). 덮어쓰거나 지운 파일의 이전 버전이 남아
+BUCKET_VERSION_DAYS 동안 되돌릴 수 있다. 공개 버킷이어도 익명으로는 최신 버전만 읽힌다
+(versionId 를 붙인 요청은 GetObjectVersion 권한이 필요 → 공개 정책에 없음, RustFS 1.0.7 에서 403 확인).
 """
 
 import os
+import re
 import tempfile
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -21,7 +26,19 @@ from ..config import get_settings
 from ..db import get_session
 from ..deps import current_actor
 from ..models import App, Bucket
-from ..schemas import BrowseOut, BucketCreate, BucketOut, ObjectOut, PresignOut, PresignRequest
+from ..schemas import (
+    VERSION_ID_PATTERN,
+    BrowseOut,
+    BucketCreate,
+    BucketOut,
+    DeletedOut,
+    ObjectOut,
+    ObjectRef,
+    ObjectVersionOut,
+    PresignOut,
+    PresignRequest,
+    VersionRef,
+)
 from ..services import ledger, locks, naming, progress, s3_admin
 from ..services.errors import ResourceExists
 from .apps import bucket_out
@@ -117,22 +134,30 @@ async def browse(
     return BrowseOut(bucket=b.name, prefix=prefix, **r)
 
 
+def _version_id(v: str | None) -> str | None:
+    if v is not None and not re.match(VERSION_ID_PATTERN, v):
+        raise HTTPException(422, "잘못된 버전 ID")
+    return v
+
+
 @router.get("/{bucket}/download-url", response_model=PresignOut)
 async def download_url(
-    name: str, bucket: str, key: str, inline: bool = False,
+    name: str, bucket: str, key: str, inline: bool = False, version_id: str | None = None,
     session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
 ):
-    """관리자가 콘솔에서 파일을 열거나 내려받을 때 쓰는 2분짜리 링크."""
+    """관리자가 콘솔에서 파일(또는 그 이전 버전)을 열거나 내려받을 때 쓰는 2분짜리 링크."""
     b = await _bucket(session, name, bucket)
+    version_id = _version_id(version_id)
     try:
         key = naming.object_key(key)
     except ValueError as e:
         raise HTTPException(422, "잘못된 객체 키") from e
     try:
-        url, expires_at = await run_in_threadpool(s3_admin.presign_get, b.name, key, 120, not inline)
+        url, expires_at = await run_in_threadpool(s3_admin.presign_get, b.name, key, 120, not inline, version_id)
     except s3_admin.ObjectNotFound:
         raise HTTPException(404, "그런 객체가 없어요") from None
-    await audit.record(session, actor, "bucket.download", f"{b.name}/{key}", inline=inline)
+    await audit.record(session, actor, "bucket.download", f"{b.name}/{key}", inline=inline,
+                       **({"version_id": version_id} if version_id else {}))
     return PresignOut(url=url, expires_at=expires_at)
 
 
@@ -216,3 +241,109 @@ async def delete_object(
         await audit.record(session, actor, "object.delete", f"{b.name}/{key}", ok=False, error=str(e))
         raise HTTPException(500, "삭제 실패 (원인은 감사 로그에 있어요)") from e
     await audit.record(session, actor, "object.delete", f"{b.name}/{key}", versioned=b.versioning)
+
+
+# ---------------------------------------------------------------- 버저닝
+
+
+def _versioned(b: Bucket) -> Bucket:
+    if not b.versioning:
+        raise HTTPException(400, "버저닝이 켜진 버킷에서만 할 수 있어요")
+    return b
+
+
+@router.put("/{bucket}/versioning", response_model=BucketOut)
+async def enable_versioning(
+    name: str, bucket: str, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
+):
+    """버저닝 켜기 (끌 수 없음). 이미 켜져 있으면 보관 규칙만 다시 적용한다."""
+    b = await _bucket(session, name, bucket)
+    b_name, b_id = b.name, b.id
+    try:
+        await run_in_threadpool(s3_admin.enable_versioning, b_name)
+        b.versioning = True
+        await ledger.commit_verified(session, lambda c: _versioning_saved(b_id, c), f"versioning {b_name}")
+    except Exception as e:
+        await session.rollback()
+        await audit.record(session, actor, "bucket.versioning", b_name, ok=False, error=str(e))
+        # RustFS 에 켰는데 장부만 못 바꿨으면 다시 눌러도 된다 (켜기는 여러 번 해도 같다)
+        raise HTTPException(500, "버저닝을 켜지 못했어요. 다시 시도하세요 (원인은 감사 로그에 있어요)") from e
+    await audit.record(session, actor, "bucket.versioning", b_name, app=name,
+                       version_days=get_settings().bucket_version_days)
+    b = await session.scalar(select(Bucket).where(Bucket.id == b_id))
+    return await bucket_out(b)
+
+
+async def _versioning_saved(bucket_id: int, s: AsyncSession) -> bool:
+    return bool(await s.scalar(select(Bucket.versioning).where(Bucket.id == bucket_id)))
+
+
+@router.get("/{bucket}/versions", response_model=list[ObjectVersionOut])
+async def object_versions(name: str, bucket: str, key: str, session: AsyncSession = Depends(get_session)):
+    b = await _bucket(session, name, bucket)
+    return await run_in_threadpool(s3_admin.object_versions, b.name, _key(key))
+
+
+@router.get("/{bucket}/deleted", response_model=DeletedOut)
+async def deleted_objects(name: str, bucket: str, prefix: str = "", session: AsyncSession = Depends(get_session)):
+    """이 폴더에서 지워졌지만 되살릴 수 있는 파일."""
+    b = _versioned(await _bucket(session, name, bucket))
+    if prefix:
+        try:
+            naming.object_key(prefix)
+        except ValueError as e:
+            raise HTTPException(422, "잘못된 경로") from e
+    return await run_in_threadpool(s3_admin.deleted_objects, b.name, prefix)
+
+
+@router.post("/{bucket}/versions/restore", status_code=204)
+async def restore_version(
+    name: str, bucket: str, body: VersionRef,
+    session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
+):
+    """이전 버전을 최신으로 (지금 버전도 이전 버전으로 남는다)."""
+    b = _versioned(await _bucket(session, name, bucket))
+    b_name, key = b.name, _key(body.key)
+    target = f"{b_name}/{key}"
+    try:
+        await run_in_threadpool(s3_admin.restore_version, b_name, key, body.version_id)
+    except Exception as e:
+        await audit.record(session, actor, "object.restore_version", target, ok=False, error=str(e),
+                           version_id=body.version_id)
+        raise HTTPException(500, "이전 버전으로 되돌리지 못했어요 (원인은 감사 로그에 있어요)") from e
+    await audit.record(session, actor, "object.restore_version", target, version_id=body.version_id)
+
+
+@router.post("/{bucket}/undelete", status_code=204)
+async def undelete(
+    name: str, bucket: str, body: ObjectRef,
+    session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
+):
+    """지운 파일 되살리기 (지우기 바로 전 버전이 다시 보인다)."""
+    b = _versioned(await _bucket(session, name, bucket))
+    b_name, key = b.name, _key(body.key)
+    try:
+        await run_in_threadpool(s3_admin.undelete, b_name, key)
+    except s3_admin.ObjectNotFound:
+        raise HTTPException(404, "지워진 파일이 아니에요 (이미 되살렸거나 보관 기간이 지났어요)") from None
+    except Exception as e:
+        await audit.record(session, actor, "object.undelete", f"{b_name}/{key}", ok=False, error=str(e))
+        raise HTTPException(500, "되살리지 못했어요 (원인은 감사 로그에 있어요)") from e
+    await audit.record(session, actor, "object.undelete", f"{b_name}/{key}")
+
+
+@router.delete("/{bucket}/versions", status_code=204)
+async def delete_version(
+    name: str, bucket: str, key: str, version_id: str,
+    session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
+):
+    """버전 하나를 영구 삭제 (되돌릴 수 없음). 최신 버전을 지우면 바로 전 버전이 최신이 된다."""
+    b = _versioned(await _bucket(session, name, bucket))
+    b_name, key, vid = b.name, _key(key), _version_id(version_id)
+    try:
+        await run_in_threadpool(s3_admin.delete_version, b_name, key, vid)
+    except Exception as e:
+        await audit.record(session, actor, "object.delete_version", f"{b_name}/{key}", ok=False, error=str(e),
+                           version_id=vid)
+        raise HTTPException(500, "버전을 지우지 못했어요 (원인은 감사 로그에 있어요)") from e
+    await audit.record(session, actor, "object.delete_version", f"{b_name}/{key}", version_id=vid)

@@ -78,8 +78,9 @@ class BucketOut(BaseModel):
     versioning: bool
     created_at: datetime
     public_url: str | None = None  # 공개 버킷이면 객체 URL 의 앞부분 (<public_url>/<key>)
-    bytes: int | None = None
-    objects: int | None = None
+    bytes: int | None = None  # 이전 버전 포함 디스크 사용량
+    objects: int | None = None  # 지금 보이는 파일 수
+    version_days: int | None = None  # 버저닝 버킷: 이전 버전 보관 일수 (0 = 계속 보관)
 
 
 class BucketCreate(BucketSpec):
@@ -90,6 +91,36 @@ class ObjectOut(BaseModel):
     key: str
     size: int
     last_modified: datetime
+
+
+VERSION_ID_PATTERN = r"^[A-Za-z0-9._-]{1,128}$"
+
+
+class ObjectVersionOut(BaseModel):
+    version_id: str
+    size: int
+    last_modified: datetime
+    latest: bool
+    delete_marker: bool  # 지운 기록 (내용 없음)
+
+
+class DeletedObjectOut(BaseModel):
+    key: str
+    deleted_at: datetime
+
+
+class DeletedOut(BaseModel):
+    objects: list[DeletedObjectOut]
+    truncated: bool  # 더 있을 수 있음 (시간·개수 제한)
+
+
+class VersionRef(BaseModel):
+    key: str
+    version_id: str = Field(pattern=VERSION_ID_PATTERN)
+
+
+class ObjectRef(BaseModel):
+    key: str
 
 
 class PresignRequest(BaseModel):

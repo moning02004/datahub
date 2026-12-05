@@ -155,6 +155,7 @@ tbody tr:hover td { background: var(--sunken); }
 
 /* 알림 */
 .notice { display: flex; gap: 10px; align-items: flex-start; border-radius: var(--radius-sm); padding: 12px 14px; font-size: 13px; border: 1px solid var(--line); background: var(--sunken); color: var(--text2); }
+.btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent-soft); }  /* 켜고 끄는 버튼 (지운 파일 보기) */
 .notice-warn { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn); }
 .notice-danger { border-color: var(--danger-line); background: var(--danger-bg); color: var(--danger); }
 .notice-ok { border-color: var(--ok-line); background: var(--ok-bg); color: var(--ok); }

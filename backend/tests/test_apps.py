@@ -101,6 +101,8 @@ def fake_s3(client, monkeypatch):
 
     def create(b, v=False):
         state["buckets"].add(b)
+        if v:
+            state.setdefault("versioned", set()).add(b)
 
     def delete(b):
         state["buckets"].discard(b)
@@ -108,7 +110,7 @@ def fake_s3(client, monkeypatch):
     def set_public(b, on):
         (state["public"].add if on else state["public"].discard)(b)
 
-    def presign(b, key, expires, download=False):
+    def presign(b, key, expires, download=False, version_id=None):
         from datetime import UTC, datetime, timedelta
         if (b, key) not in state["objects"]:
             raise s3.ObjectNotFound(key)
@@ -226,3 +228,86 @@ def test_upload_and_delete_object(client, fake_s3, monkeypatch, tmp_path):
     assert ("shop-files", "img/새 사진.png") not in fake_s3["objects"]
     actions = [a["action"] for a in client.get("/audit").json()[:2]]
     assert actions == ["object.delete", "object.upload"]
+
+
+# ---------------------------------------------------------------- 버저닝
+
+
+@pytest.fixture
+def fake_versions(fake_s3, monkeypatch):
+    """파일 하나(shop-files/docs/a.pdf)의 버전: v2(최신 삭제 표시) · v1 — 지워진 상태."""
+    s3 = apps_router.s3_admin
+    from datetime import UTC, datetime
+    t = datetime(2026, 12, 1, tzinfo=UTC)
+    fake_s3["versions"] = [
+        {"version_id": "v2", "size": 0, "last_modified": t, "latest": True, "delete_marker": True},
+        {"version_id": "v1", "size": 3, "last_modified": t, "latest": False, "delete_marker": False}]
+    calls = fake_s3.setdefault("vcalls", [])
+    monkeypatch.setattr(s3, "enable_versioning", lambda b: calls.append(("enable", b)))
+    monkeypatch.setattr(s3, "object_versions", lambda b, k: fake_s3["versions"] if k == "docs/a.pdf" else [])
+    monkeypatch.setattr(s3, "deleted_objects", lambda b, prefix="": {
+        "objects": [{"key": "docs/a.pdf", "deleted_at": t}] if prefix == "docs/" else [], "truncated": False})
+    monkeypatch.setattr(s3, "restore_version", lambda b, k, v: calls.append(("restore", b, k, v)))
+
+    def undelete(b, k):
+        if k != "docs/a.pdf":
+            raise s3.ObjectNotFound(k)
+        calls.append(("undelete", b, k))
+
+    monkeypatch.setattr(s3, "undelete", undelete)
+    monkeypatch.setattr(s3, "delete_version", lambda b, k, v: calls.append(("delete_version", b, k, v)))
+    return fake_s3
+
+
+def test_versioning_on_public_bucket_at_create(client, fake_versions):
+    r = client.post("/apps", json={"name": "shop", "db_engine": None, "issue_bucket_key": False, "buckets": [
+        {"suffix": "files"}, {"suffix": "public", "access": "public", "versioning": True}]})
+    assert r.status_code == 201, r.text
+    assert fake_versions["versioned"] == {"shop-public"}
+    pub = next(b for b in client.get("/apps/shop").json()["buckets"] if b["name"] == "shop-public")
+    assert pub["versioning"] is True and pub["version_days"] == 30
+
+
+def test_enable_versioning_later(client, fake_versions):
+    client.post("/apps", json={"name": "shop", "db_engine": None, "issue_bucket_key": False})
+    b = next(b for b in client.get("/apps/shop").json()["buckets"] if b["name"] == "shop-files")
+    assert b["versioning"] is False and b["version_days"] is None
+    # 버저닝 없는 버킷에선 되살리기 등 불가
+    assert client.post("/apps/shop/buckets/shop-files/undelete", json={"key": "docs/a.pdf"}).status_code == 400
+    r = client.put("/apps/shop/buckets/shop-files/versioning")
+    assert r.status_code == 200, r.text
+    assert r.json()["versioning"] is True and ("enable", "shop-files") in fake_versions["vcalls"]
+    assert client.get("/audit").json()[0]["action"] == "bucket.versioning"
+
+
+def test_versions_restore_undelete_delete(client, fake_versions):
+    client.post("/apps", json={"name": "shop", "db_engine": None, "issue_bucket_key": False,
+                               "buckets": [{"suffix": "files", "versioning": True}]})
+    base = "/apps/shop/buckets/shop-files"
+    vs = client.get(f"{base}/versions", params={"key": "docs/a.pdf"}).json()
+    assert [(v["version_id"], v["delete_marker"]) for v in vs] == [("v2", True), ("v1", False)]
+    assert client.get(f"{base}/deleted", params={"prefix": "docs/"}).json()["objects"][0]["key"] == "docs/a.pdf"
+
+    assert client.post(f"{base}/undelete", json={"key": "docs/a.pdf"}).status_code == 204
+    assert client.post(f"{base}/undelete", json={"key": "docs/b.pdf"}).status_code == 404
+    assert client.post(f"{base}/versions/restore", json={"key": "docs/a.pdf", "version_id": "v1"}).status_code == 204
+    assert client.delete(f"{base}/versions", params={"key": "docs/a.pdf", "version_id": "v1"}).status_code == 204
+    assert fake_versions["vcalls"] == [("undelete", "shop-files", "docs/a.pdf"),
+                                       ("restore", "shop-files", "docs/a.pdf", "v1"),
+                                       ("delete_version", "shop-files", "docs/a.pdf", "v1")]
+    actions = [x["action"] for x in client.get("/audit").json()[:3]]
+    assert actions == ["object.delete_version", "object.restore_version", "object.undelete"]
+    # 이전 버전 내려받기 링크도 감사 로그에 버전 ID 와 함께
+    assert client.get(f"{base}/download-url", params={"key": "docs/a.pdf", "version_id": "v1"}).status_code == 200
+    assert client.get("/audit").json()[0]["detail"]["version_id"] == "v1"
+
+
+def test_version_id_and_key_validated(client, fake_versions):
+    client.post("/apps", json={"name": "shop", "db_engine": None, "issue_bucket_key": False,
+                               "buckets": [{"suffix": "files", "versioning": True}]})
+    base = "/apps/shop/buckets/shop-files"
+    assert client.post(f"{base}/versions/restore", json={"key": "docs/a.pdf", "version_id": "x y"}).status_code == 422
+    assert client.delete(f"{base}/versions", params={"key": "docs/a.pdf", "version_id": "../x"}).status_code == 422
+    assert client.get(f"{base}/download-url", params={"key": "a", "version_id": "a&b"}).status_code == 422
+    assert client.post(f"{base}/undelete", json={"key": "docs/"}).status_code == 422
+    assert client.get("/apps/shop/buckets/other-files/versions", params={"key": "a"}).status_code == 404

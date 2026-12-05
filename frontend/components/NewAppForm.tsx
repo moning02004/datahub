@@ -17,6 +17,7 @@ export default function NewAppForm() {
   const [privateBucket, setPrivateBucket] = useState(true);
   const [publicBucket, setPublicBucket] = useState(false);
   const [versioning, setVersioning] = useState(false);
+  const [publicVersioning, setPublicVersioning] = useState(false);
   const [issueKey, setIssueKey] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,10 +33,10 @@ export default function NewAppForm() {
     const p: { icon: React.ReactNode; title: string; detail: string }[] = [];
     if (useDb) p.push({ icon: <IconDb size={14} />, title: `${engine === "mysql" ? "MySQL" : "PostgreSQL"} 데이터베이스`, detail: `${db} · 소유자 계정 ${db}` });
     if (privateBucket) p.push({ icon: <IconBucket size={14} />, title: "비공개 버킷", detail: `${n}-files${versioning ? " · 버저닝" : ""}` });
-    if (publicBucket) p.push({ icon: <IconBucket size={14} />, title: "공개 버킷", detail: `${n}-public · 누구나 읽기` });
+    if (publicBucket) p.push({ icon: <IconBucket size={14} />, title: "공개 버킷", detail: `${n}-public · 누구나 읽기${publicVersioning ? " · 버저닝" : ""}` });
     if (useBucket && issueKey) p.push({ icon: <IconKey size={14} />, title: "액세스 키", detail: `${n}-app · 앱 버킷 읽기·쓰기` });
     return p;
-  }, [useDb, engine, db, privateBucket, publicBucket, versioning, useBucket, issueKey, n]);
+  }, [useDb, engine, db, privateBucket, publicBucket, versioning, publicVersioning, useBucket, issueKey, n]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -48,7 +49,7 @@ export default function NewAppForm() {
         db_engine: useDb ? engine : null,
         buckets: [
           ...(privateBucket ? [{ suffix: "files", access: "private", versioning } satisfies BucketSpec] : []),
-          ...(publicBucket ? [{ suffix: "public", access: "public", versioning: false } satisfies BucketSpec] : []),
+          ...(publicBucket ? [{ suffix: "public", access: "public", versioning: publicVersioning } satisfies BucketSpec] : []),
         ],
         issue_bucket_key: useBucket && issueKey,
         volume_quota_gb: null,
@@ -118,6 +119,9 @@ export default function NewAppForm() {
                 <div className="choice-title">공개 버킷 <span className="mono muted xs" style={{ fontWeight: 400 }}>{n}-public</span></div>
                 <div className="choice-desc">주소를 아는 누구나 읽기. 이미지·정적 파일·CDN 원본용.</div>
               </div></label>
+            {publicBucket && (
+              <label className="inline" style={{ gap: 10, paddingLeft: 16 }}><input type="checkbox" checked={publicVersioning} onChange={(e) => setPublicVersioning(e.target.checked)} /> <span className="small">버저닝</span> <span className="hint">이전 버전은 공개되지 않아요</span></label>
+            )}
             {useBucket && (
               <label className="inline" style={{ gap: 10, marginTop: 4 }}><input type="checkbox" checked={issueKey} onChange={(e) => setIssueKey(e.target.checked)} /> <span className="small" style={{ fontWeight: 600 }}>앱 전용 액세스 키 발급</span> <span className="hint">이 앱 버킷만 읽고 쓸 수 있어요</span></label>
             )}

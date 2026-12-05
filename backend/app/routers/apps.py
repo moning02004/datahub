@@ -49,6 +49,8 @@ async def bucket_out(b: Bucket, deadline: float | None = None) -> BucketOut:
     o = BucketOut.model_validate(b, from_attributes=True)
     if b.access == "public":
         o.public_url = s3_admin.public_url(b.name)
+    if b.versioning:
+        o.version_days = get_settings().bucket_version_days
     usage = await measure(run_in_threadpool(s3_admin.bucket_usage, b.name, deadline), f"bucket {b.name}",
                           deadline=deadline)
     if usage is not None:
