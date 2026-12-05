@@ -137,7 +137,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); width: 16
 .choice-split:hover { border-color: var(--dim); }
 .choice-split:has(> .choice input:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .choice-split > .choice { flex: 1; border: 0; background: transparent; }
-.choice-opt { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; margin: 13px 16px 0 0; font-size: 13px; color: var(--muted); cursor: pointer; white-space: nowrap; user-select: none; transition: color .12s; }
+.choice-opt { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; margin: 14px 16px 0 0; font-size: 13px; color: var(--muted); cursor: pointer; white-space: nowrap; user-select: none; transition: color .12s; }
 .choice-opt:hover { color: var(--text2); }
 .choice-opt:has(input:checked) { color: var(--accent-ink); font-weight: 600; }
 /* 스위치 (input type=checkbox role=switch) */
