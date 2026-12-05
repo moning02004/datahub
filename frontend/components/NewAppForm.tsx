@@ -177,7 +177,8 @@ function BucketChoice({ checked, onChange, versioning, onVersioning, title, name
         </div></label>
       {checked && (
         <label className="choice-opt" title={`덮어쓰거나 지운 파일 되살리기${versionNote ? ` · ${versionNote}` : ""}`}>
-          <input type="checkbox" checked={versioning} onChange={(e) => onVersioning(e.target.checked)} /> 버저닝
+          버저닝
+          <input type="checkbox" role="switch" className="switch" checked={versioning} onChange={(e) => onVersioning(e.target.checked)} />
         </label>
       )}
     </div>

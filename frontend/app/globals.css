@@ -137,9 +137,15 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); width: 16
 .choice-split:hover { border-color: var(--dim); }
 .choice-split:has(> .choice input:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .choice-split > .choice { flex: 1; border: 0; background: transparent; }
-.choice-opt { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin: 11px 14px 0 0; padding: 3px 10px; border: 1px solid var(--line2); border-radius: 999px; background: var(--panel); font-size: 13px; color: var(--text2); cursor: pointer; white-space: nowrap; }
-.choice-opt:hover { border-color: var(--dim); }
-.choice-opt:has(input:checked) { border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.choice-opt { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; margin: 13px 16px 0 0; font-size: 13px; color: var(--muted); cursor: pointer; white-space: nowrap; user-select: none; transition: color .12s; }
+.choice-opt:hover { color: var(--text2); }
+.choice-opt:has(input:checked) { color: var(--accent-ink); font-weight: 600; }
+/* 스위치 (input type=checkbox role=switch) */
+input[type=checkbox].switch { appearance: none; position: relative; flex-shrink: 0; width: 30px; height: 18px; margin: 0; border-radius: 999px; background: var(--dim); cursor: pointer; transition: background .15s; }
+input[type=checkbox].switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--accent-on); box-shadow: var(--shadow-sm); transition: transform .15s; }
+input[type=checkbox].switch:checked { background: var(--accent); }
+input[type=checkbox].switch:checked::before { transform: translateX(12px); }
+@media (prefers-reduced-motion: reduce) { .switch, .switch::before { transition: none; } }
 .choices-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
 
 /* 표 */
