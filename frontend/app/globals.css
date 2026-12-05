@@ -132,6 +132,14 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); width: 16
 .choice input { margin-top: 2px; }
 .choice-title { font-weight: 600; }
 .choice-desc { font-size: 13px; color: var(--muted); margin-top: 2px; }
+/* 선택 카드 + 같은 줄 오른쪽 옵션 (예: 버킷 + 버저닝). 카드 테두리는 바깥 div 가 그린다 */
+.choice-split { display: flex; align-items: flex-start; border: 1px solid var(--line2); border-radius: var(--radius-sm); background: var(--panel); transition: border-color .12s, background .12s; }
+.choice-split:hover { border-color: var(--dim); }
+.choice-split:has(> .choice input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.choice-split > .choice { flex: 1; border: 0; background: transparent; }
+.choice-opt { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin: 11px 14px 0 0; padding: 3px 10px; border: 1px solid var(--line2); border-radius: 999px; background: var(--panel); font-size: 13px; color: var(--text2); cursor: pointer; white-space: nowrap; }
+.choice-opt:hover { border-color: var(--dim); }
+.choice-opt:has(input:checked) { border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .choices-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
 
 /* 표 */

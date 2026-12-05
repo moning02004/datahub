@@ -106,22 +106,11 @@ export default function NewAppForm() {
 
         <Section title="버킷">
           <div className="stack" style={{ gap: 10 }}>
-            <label className="choice"><input type="checkbox" checked={privateBucket} onChange={(e) => setPrivateBucket(e.target.checked)} />
-              <div style={{ flex: 1 }}>
-                <div className="choice-title">비공개 버킷 <span className="mono muted xs" style={{ fontWeight: 400 }}>{n}-files</span></div>
-                <div className="choice-desc">앱 내부 파일과 업로드. 밖에 보여줄 땐 임시 공개 링크를 써요.</div>
-              </div></label>
-            {privateBucket && (
-              <label className="inline" style={{ gap: 10, paddingLeft: 16 }}><input type="checkbox" checked={versioning} onChange={(e) => setVersioning(e.target.checked)} /> <span className="small">버저닝</span> <span className="hint">덮어쓰거나 지운 파일 되살리기</span></label>
-            )}
-            <label className="choice"><input type="checkbox" checked={publicBucket} onChange={(e) => setPublicBucket(e.target.checked)} />
-              <div style={{ flex: 1 }}>
-                <div className="choice-title">공개 버킷 <span className="mono muted xs" style={{ fontWeight: 400 }}>{n}-public</span></div>
-                <div className="choice-desc">주소를 아는 누구나 읽기. 이미지·정적 파일·CDN 원본용.</div>
-              </div></label>
-            {publicBucket && (
-              <label className="inline" style={{ gap: 10, paddingLeft: 16 }}><input type="checkbox" checked={publicVersioning} onChange={(e) => setPublicVersioning(e.target.checked)} /> <span className="small">버저닝</span> <span className="hint">이전 버전은 공개되지 않아요</span></label>
-            )}
+            <BucketChoice checked={privateBucket} onChange={setPrivateBucket} versioning={versioning} onVersioning={setVersioning}
+              title="비공개 버킷" name={`${n}-files`} desc="앱 내부 파일과 업로드. 밖에 보여줄 땐 임시 공개 링크를 써요." />
+            <BucketChoice checked={publicBucket} onChange={setPublicBucket} versioning={publicVersioning} onVersioning={setPublicVersioning}
+              title="공개 버킷" name={`${n}-public`} desc="주소를 아는 누구나 읽기. 이미지·정적 파일·CDN 원본용."
+              versionNote="이전 버전은 공개되지 않아요" />
             {useBucket && (
               <label className="inline" style={{ gap: 10, marginTop: 4 }}><input type="checkbox" checked={issueKey} onChange={(e) => setIssueKey(e.target.checked)} /> <span className="small" style={{ fontWeight: 600 }}>앱 전용 액세스 키 발급</span> <span className="hint">이 앱 버킷만 읽고 쓸 수 있어요</span></label>
             )}
@@ -166,5 +155,31 @@ function Section({ title, toggle, children }: { title: string; toggle?: { checke
       ) : <h3>{title}</h3>}
       {children}
     </section>
+  );
+}
+
+/** 버킷 선택 카드. 버저닝은 같은 줄 오른쪽 (버킷을 고르면 나타남) — label 안에 label 을 넣을 수 없어 카드를 둘로 나눈다 */
+function BucketChoice({ checked, onChange, versioning, onVersioning, title, name, desc, versionNote }: {
+  checked: boolean; onChange: (v: boolean) => void; versioning: boolean; onVersioning: (v: boolean) => void;
+  title: string; name: string; desc: string; versionNote?: string;
+}) {
+  return (
+    <div className="choice-split">
+      <label className="choice"><input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+        <div style={{ flex: 1 }}>
+          <div className="choice-title">{title} <span className="mono muted xs" style={{ fontWeight: 400 }}>{name}</span></div>
+          <div className="choice-desc">{desc}</div>
+          {checked && versioning && (
+            <div className="choice-desc" style={{ color: "var(--accent-ink)" }}>
+              버저닝: 덮어쓰거나 지운 파일을 되살릴 수 있어요{versionNote ? ` · ${versionNote}` : ""}
+            </div>
+          )}
+        </div></label>
+      {checked && (
+        <label className="choice-opt" title={`덮어쓰거나 지운 파일 되살리기${versionNote ? ` · ${versionNote}` : ""}`}>
+          <input type="checkbox" checked={versioning} onChange={(e) => onVersioning(e.target.checked)} /> 버저닝
+        </label>
+      )}
+    </div>
   );
 }
