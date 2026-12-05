@@ -70,7 +70,7 @@ def test_overview_bucket_error_is_isolated(client, monkeypatch):  # noqa: F811
 
 
 def test_postgres_app_detail_does_not_wait_for_mysql(client, short_timeout, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(apps_router.s3_admin, "create_bucket", lambda b, v=False: None)
+    monkeypatch.setattr(apps_router.s3_admin, "create_bucket", lambda b, v=False, d=0: None)
     assert client.post("/apps", json={"name": "blog", "db_engine": "postgres"}).status_code == 201
     called = []
 
@@ -214,7 +214,7 @@ def test_bucket_measurements_share_one_deadline(monkeypatch):
     buckets = [Bucket(name=f"b{i}", access="private", versioning=False, created_at=datetime.now(UTC)) for i in range(19)]
     t = time.monotonic()
     try:
-        out = asyncio.run(apps_router.buckets_out(buckets))
+        out = asyncio.run(apps_router.buckets_out(buckets, 30))
     finally:
         release.set()
     elapsed = time.monotonic() - t

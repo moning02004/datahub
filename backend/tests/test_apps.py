@@ -59,7 +59,7 @@ def client(monkeypatch, tmp_path):
 
 
 def test_create_app_with_db_and_bucket(client, monkeypatch):
-    monkeypatch.setattr(apps_router.s3_admin, "create_bucket", lambda b, v=False: client.calls.append(("s3.create", b)))
+    monkeypatch.setattr(apps_router.s3_admin, "create_bucket", lambda b, v=False, d=0: client.calls.append(("s3.create", b)))
     r = client.post("/apps", json={"name": "blog", "db_engine": "postgres"})
     assert r.status_code == 201, r.text
     body = r.json()
@@ -78,7 +78,7 @@ def test_create_app_with_db_and_bucket(client, monkeypatch):
 
 
 def test_failure_rolls_back(client, monkeypatch):
-    def boom(b, v=False):
+    def boom(b, v=False, d=0):
         raise RuntimeError("s3 down")
 
     monkeypatch.setattr(apps_router.s3_admin, "create_bucket", boom)
@@ -99,7 +99,7 @@ def fake_s3(client, monkeypatch):
     s3 = apps_router.s3_admin
     state = {"buckets": set(), "public": set(), "objects": {("shop-files", "docs/a.pdf")}}
 
-    def create(b, v=False):
+    def create(b, v=False, d=0):
         state["buckets"].add(b)
         if v:
             state.setdefault("versioned", set()).add(b)
@@ -243,7 +243,7 @@ def fake_versions(fake_s3, monkeypatch):
         {"version_id": "v2", "size": 0, "last_modified": t, "latest": True, "delete_marker": True},
         {"version_id": "v1", "size": 3, "last_modified": t, "latest": False, "delete_marker": False}]
     calls = fake_s3.setdefault("vcalls", [])
-    monkeypatch.setattr(s3, "enable_versioning", lambda b: calls.append(("enable", b)))
+    monkeypatch.setattr(s3, "enable_versioning", lambda b, d: calls.append(("enable", b)))
     monkeypatch.setattr(s3, "object_versions", lambda b, k: fake_s3["versions"] if k == "docs/a.pdf" else [])
     monkeypatch.setattr(s3, "deleted_objects", lambda b, prefix="": {
         "objects": [{"key": "docs/a.pdf", "deleted_at": t}] if prefix == "docs/" else [], "truncated": False})

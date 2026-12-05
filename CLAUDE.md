@@ -38,7 +38,7 @@ backend/
     auth.py            로그인 세션 토큰(HMAC 서명 쿠키), 로그인 실패 제한
     deps.py            current_actor (세션 쿠키 → 관리자 이름, 없으면 401)
     audit.py           감사 로그 기록 헬퍼
-    routers/           health, auth(로그인 불필요) / overview, apps, buckets, db_users, keys, catalog, audit, restore, ops(진행 단계)
+    routers/           health, auth(로그인 불필요) / overview, apps, buckets, db_users, keys, catalog, audit, restore, ops(진행 단계), settings(설정 화면)
     services/
       naming.py        이름 규칙·식별자 검증·예약어·비밀번호 생성·SCRAM verifier  ← SQL 안전성의 핵심
       limits.py        외부 호출 시간 제한 (bounded/measure → 실패는 None "측정 불가")
@@ -51,13 +51,13 @@ backend/
       s3_admin.py      RustFS: 버킷·정책·서명 URL(boto3) + 액세스 키(관리 API /rustfs/admin/v3, httpx). 동기 → run_in_threadpool
       dump_parse.py    덤프 문장 분리 렉서 / restore.py 덤프 복원 작업
       fs.py            디스크/디렉터리 사용량
-  alembic/             콘솔 메타DB 마이그레이션 (0001 기준 스키마, 0002 다중 DB). alembic.ini
+  alembic/             콘솔 메타DB 마이그레이션 (0001 기준 스키마, 0002 다중 DB, 0003 설정). alembic.ini
   tests/               pytest. 외부 서비스는 monkeypatch, 메타DB는 sqlite
 frontend/
   app/login            로그인 (7:3 분할, 상단 바 없음)
   app/(console)/       로그인 필요한 화면. layout 이 api.me() 로 확인 + TopBar
                        / (개요), /apps/new, /apps/[name]?tab=overview|database|buckets|keys,
-                       /databases, /buckets, /keys, /audit
+                       /databases, /buckets, /keys, /audit, /settings
   app/api/restore-upload, object-upload  큰 업로드 스트리밍 전달 (rewrite 대신, lib/stream-proxy.ts)
   components/          TopBar·NavLinks·UserMenu·ThemeToggle, Dialog, SecretBlock, Icons,
                        RowMenu(⋮ 메뉴·copy·toast), DatabasesPanel, DbUsersPanel, BucketsPanel, KeysPanel, ObjectBrowser,
@@ -182,8 +182,10 @@ docker compose pull && docker compose up -d
   **공개 범위는 만들 때만 정하고 바꿀 수 없다** (비공개 파일이 실수로 공개되거나 공개 주소가 한꺼번에 깨지는 것 방지 → 변경 API 없음)
   - 비공개 객체 임시 공개 링크 = 서명 URL (최대 7일, `S3_PUBLIC_ENDPOINT` 호스트로 서명, 발급은 감사 로그 `bucket.presign`)
   - 예전 `apps.bucket` 컬럼은 마이그레이션 0002 가 `buckets` 로 옮기고 삭제
-  - **버저닝**: 만들 때(비공개·공개 모두) 또는 버킷 ⋮ "버저닝 켜기"로 켠다. 켜진 버킷은 ⋮ "보관 규칙 다시 적용"(같은 PUT, 감사 로그 `reapply`) — 예전에 켠 버킷·`BUCKET_VERSION_DAYS` 변경 뒤 규칙 맞추기, 0 이면 규칙 삭제. **끌 수 없다**(S3 와 같음, 끄는 API 없음).
-    켤 때 수명 주기 규칙 `console-old-versions`(이전 버전 `BUCKET_VERSION_DAYS`=30일 뒤 삭제, 남은 삭제 표시 정리)를 넣는다 — 수명 주기 설정은 통째로 바뀌므로 다른 규칙을 두지 않는다.
+  - **버저닝**: 만들 때(비공개·공개 모두) 또는 버킷 ⋮ "버저닝 켜기"로 켠다. 켜진 버킷은 ⋮ "보관 규칙 다시 적용"(같은 PUT, 감사 로그 `reapply`) — 한 버킷만 실패했거나 예전에 켠 버킷용, 0 이면 규칙 삭제. **끌 수 없다**(S3 와 같음, 끄는 API 없음).
+    보관 일수는 **설정 화면(`/settings`)** 에서 바꾼다 (콘솔 DB `settings` 테이블, 마이그레이션 0003, `services/app_settings.py`, 재시작 불필요). 저장한 값이 없으면 `.env` `BUCKET_VERSION_DAYS`(30).
+    저장하면 콘솔의 버저닝 버킷 전부에 규칙을 다시 넣는다 (진행 단계 표시, 감사 로그 `settings.update`·`bucket.version_rules`, 일부 실패해도 설정은 저장·실패 버킷 표시).
+    켤 때 수명 주기 규칙 `console-old-versions`(이전 버전을 보관 일수 뒤 삭제, 남은 삭제 표시 정리)를 넣는다 — 수명 주기 설정은 통째로 바뀌므로 다른 규칙을 두지 않는다.
     RustFS 1.0.7 에서 확인: 버전 목록·이전 버전 읽기·복사로 되돌리기·삭제 표시 지우기(되살리기)·버전 영구 삭제, 공개 버킷이어도 `?versionId=` 익명 요청은 403 (이전 버전·지운 파일은 공개 안 됨).
     규칙 저장까지만 확인, **실제 만료 동작은 날짜가 지나야 해서 미확인**
   - 버킷 크기(`bytes`)는 이전 버전 포함 디스크 사용량, 파일 수(`objects`)는 지금 보이는 파일 (`bucket_usage` 가 ListObjectVersions 로 나열)
@@ -202,7 +204,7 @@ docker compose pull && docker compose up -d
 - 진행 단계 표시: 앱 등록·DB 추가·버킷 추가·계정 추가/권한 변경/비밀번호 재발급/삭제·키 발급/회수 화면에 단계별 진행·걸린 시간(3초+ 강조, 세부 단계 들여쓰기 `depth`, 화면 새로 고침 포함), 감사 로그 `detail.steps`.
   장부를 바꾸는 계정·키 작업(권한 변경·계정 삭제·키 회수 포함)도 `locks.provisioning` + `ledger.commit_verified`
 - 메타DB 연결만 `synchronous_commit=off` (`db._engine_kwargs`): 장부 COMMIT 이 fsync 를 기다리지 않음. 앱 DB 는 그대로
-- 테스트 180개 (실제 PG 통합 7개는 `TEST_PG_HOST` 있을 때만, 마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙·예약어, 등록/롤백·남은 리소스, 동시 등록, 시간 제한, SCRAM, 감사 로그 트랜잭션, 권한 최소화, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
+- 테스트 184개 (실제 PG 통합 7개는 `TEST_PG_HOST` 있을 때만, 마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙·예약어, 등록/롤백·남은 리소스, 동시 등록, 시간 제한, SCRAM, 감사 로그 트랜잭션, 권한 최소화, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
 - CTO 리뷰 2차(검증) 수정: commit 실패 시 정리 누락(N1), 재발급 후 비밀번호 소실(N2), 메타DB 시간 제한·503(N3), 버킷 측정 마감(N4), 관리자 접속 api 고정 IP(N5), MySQL 정리 시간 제한(N6), CONSOLE_DB_USER 충돌 기동 거부(N7)
 - CTO 리뷰 1차 수정 (`fix/review-round1`): 외부 서비스 멈춤 시 무기한 대기, 동시 등록 버킷 삭제, PG 로그 평문 비밀번호, 부분 생성 잔존·예약 이름, 감사 로그 실패 시 자격증명 소실·500 내부 예외 노출, 메타DB 슈퍼유저·`/srv` 전체 마운트·관리자 계정 내부망 노출
 

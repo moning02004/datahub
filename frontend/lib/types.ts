@@ -116,3 +116,13 @@ export interface GrantIn { database: string; role: GrantRole }
 export type OpStatus = "running" | "ok" | "failed";
 export interface OpStep { label: string; status: OpStatus; ms: number; depth?: number }  // depth: 세부 단계면 1+
 export interface OpProgress { steps: OpStep[]; elapsed_ms: number }
+
+/** 설정 화면 (재시작 없이 적용). 저장한 값이 없으면 .env 값 */
+export interface AppSettings {
+  /** 버저닝 버킷의 이전 버전 보관 일수 (0 = 계속 보관) */
+  bucket_version_days: number;
+  /** .env BUCKET_VERSION_DAYS (저장한 값이 없을 때의 기본값) */
+  bucket_version_days_env: number;
+  versioned_buckets: number;
+}
+export interface SettingsSaved { settings: AppSettings; applied: string[]; failed: string[] }

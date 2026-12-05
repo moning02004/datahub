@@ -103,7 +103,7 @@ def bucket_exists(bucket: str) -> bool:
         raise
 
 
-def create_bucket(bucket: str, versioning: bool = False) -> None:
+def create_bucket(bucket: str, versioning: bool = False, days: int = 0) -> None:
     """새 버킷. 이미 있으면 ResourceExists — RustFS 는 내 버킷의 CreateBucket 을 성공 처리하므로
     먼저 확인하지 않으면 남의(다른 앱의) 버킷을 내가 만든 것으로 알고 실패 시 지워 버린다.
     (확인과 생성 사이의 경쟁은 locks.provisioning 이 막는다)"""
@@ -111,19 +111,18 @@ def create_bucket(bucket: str, versioning: bool = False) -> None:
         raise ResourceExists(f"버킷 {bucket} 이(가) 이미 있어요")
     client().create_bucket(Bucket=bucket)
     if versioning:
-        enable_versioning(bucket)
+        enable_versioning(bucket, days)
 
 
 VERSION_RULE_ID = "console-old-versions"
 
 
-def enable_versioning(bucket: str) -> None:
-    """버저닝 켜기 + 이전 버전 보관 규칙 (BUCKET_VERSION_DAYS 지나면 지움, 남은 삭제 표시도 정리).
+def enable_versioning(bucket: str, days: int) -> None:
+    """버저닝 켜기 + 이전 버전 보관 규칙 (days 지나면 지움, 남은 삭제 표시도 정리. days 는 설정 화면 값 = app_settings.version_days).
     S3 버저닝은 끌 수 없다(일시 중지만) → 콘솔도 켜기만 한다. 이미 켜진 버킷에 다시 불러도 된다 (규칙만 다시 씀).
     수명 주기 설정은 통째로 바뀌므로 콘솔 밖에서 넣은 규칙이 있으면 사라진다 (콘솔 버킷엔 다른 규칙을 두지 않는다)."""
     c = client()
     c.put_bucket_versioning(Bucket=bucket, VersioningConfiguration={"Status": "Enabled"})
-    days = get_settings().bucket_version_days
     if days > 0:
         c.put_bucket_lifecycle_configuration(Bucket=bucket, LifecycleConfiguration={"Rules": [{
             "ID": VERSION_RULE_ID, "Status": "Enabled", "Filter": {"Prefix": ""},

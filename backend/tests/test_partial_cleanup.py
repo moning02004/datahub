@@ -142,7 +142,7 @@ def test_failure_reports_leftovers(client, monkeypatch):  # noqa: F811
     async def drop_fails(db, user):
         raise RuntimeError("pg down")
 
-    def boom(b, v=False):
+    def boom(b, v=False, d=0):
         raise RuntimeError("s3 down")
 
     monkeypatch.setattr(apps_router.pg_admin, "drop_app_db", drop_fails)

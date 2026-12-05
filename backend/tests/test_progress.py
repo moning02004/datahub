@@ -21,7 +21,7 @@ OP = "op-test-12345678"
 
 @pytest.fixture
 def s3(client, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(apps_router.s3_admin, "create_bucket", lambda b, v=False: client.calls.append(("s3.create", b)))
+    monkeypatch.setattr(apps_router.s3_admin, "create_bucket", lambda b, v=False, d=0: client.calls.append(("s3.create", b)))
     monkeypatch.setattr(apps_router.s3_admin, "delete_bucket", lambda b: client.calls.append(("s3.delete", b)))
     return client
 
@@ -68,7 +68,7 @@ def test_unknown_or_bad_op_id(s3):
 
 
 def test_failed_step_is_marked(s3, monkeypatch):
-    def boom(b, v=False):
+    def boom(b, v=False, d=0):
         raise RuntimeError("s3 down")
 
     monkeypatch.setattr(apps_router.s3_admin, "create_bucket", boom)

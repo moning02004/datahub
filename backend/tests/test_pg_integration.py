@@ -112,7 +112,7 @@ def pg(monkeypatch):
     app.dependency_overrides[dbmod.get_session] = session_override
 
     buckets: set[str] = set()
-    monkeypatch.setattr(s3_admin, "create_bucket", lambda b, v=False: buckets.add(b))
+    monkeypatch.setattr(s3_admin, "create_bucket", lambda b, v=False, d=0: buckets.add(b))
     monkeypatch.setattr(s3_admin, "delete_bucket", lambda b: buckets.discard(b))
     monkeypatch.setattr(s3_admin, "set_public_read", lambda b, on: None)
     holder["buckets"] = buckets

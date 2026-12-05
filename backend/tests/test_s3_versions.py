@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 
 import pytest
 
-from app.config import get_settings
 from app.services import s3_admin
 
 T = [datetime(2026, 12, d, tzinfo=UTC) for d in range(1, 6)]
@@ -77,14 +76,13 @@ def test_undelete_removes_latest_marker_only(fake):
 
 def test_enable_versioning_sets_retention_rule(fake, monkeypatch):
     c = fake()
-    s3_admin.enable_versioning("b")
+    s3_admin.enable_versioning("b", 30)
     rule = dict(c.calls)["lifecycle"]
     assert c.calls[0] == ("versioning", "Enabled")
     assert rule["NoncurrentVersionExpiration"] == {"NoncurrentDays": 30} and rule["Filter"] == {"Prefix": ""}
-    monkeypatch.setattr(get_settings(), "bucket_version_days", 0)  # 0 = 계속 보관 → 규칙 없음
     c = fake()
-    s3_admin.enable_versioning("b")  # 예전 규칙은 지운다
+    s3_admin.enable_versioning("b", 0)  # 0 = 계속 보관 → 예전 규칙은 지운다
     assert c.calls == [("versioning", "Enabled"), ("lifecycle_delete", "b")]
     c = fake()
     c.no_lifecycle = True  # 규칙이 원래 없어도 성공
-    s3_admin.enable_versioning("b")
+    s3_admin.enable_versioning("b", 0)

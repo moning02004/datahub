@@ -13,7 +13,7 @@ from .test_apps import client  # noqa: F401  (fixture)
 
 
 def _ok_bucket(monkeypatch):
-    monkeypatch.setattr(apps_router.s3_admin, "create_bucket", lambda b, v=False: None)
+    monkeypatch.setattr(apps_router.s3_admin, "create_bucket", lambda b, v=False, d=0: None)
     monkeypatch.setattr(apps_router.s3_admin, "delete_bucket", lambda b: None)
 
 
@@ -43,7 +43,7 @@ def test_audit_in_same_transaction_as_app(client, monkeypatch):  # noqa: F811
 
 
 def test_audit_failure_on_error_path_keeps_original_error(client, monkeypatch):  # noqa: F811
-    def boom(b, v=False):
+    def boom(b, v=False, d=0):
         raise RuntimeError("s3 down: internal detail SELECT secret FROM x")
 
     monkeypatch.setattr(apps_router.s3_admin, "create_bucket", boom)
@@ -59,7 +59,7 @@ def test_audit_failure_on_error_path_keeps_original_error(client, monkeypatch): 
 
 
 def test_500_detail_has_no_internal_exception(client, monkeypatch):  # noqa: F811
-    def boom(b, v=False):
+    def boom(b, v=False, d=0):
         raise RuntimeError("(asyncpg.exceptions.X) SELECT * FROM secret_table [parameters: ('pw',)]")
 
     monkeypatch.setattr(apps_router.s3_admin, "create_bucket", boom)

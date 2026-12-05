@@ -10,6 +10,7 @@ const items = [
   { href: "/buckets", label: "버킷" },
   { href: "/keys", label: "액세스 키" },
   { href: "/audit", label: "감사 로그" },
+  { href: "/settings", label: "설정" },
 ];
 
 export default function NavLinks() {

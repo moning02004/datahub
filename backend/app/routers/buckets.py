@@ -39,7 +39,7 @@ from ..schemas import (
     PresignRequest,
     VersionRef,
 )
-from ..services import ledger, locks, naming, progress, s3_admin
+from ..services import app_settings, ledger, locks, naming, progress, s3_admin
 from ..services.errors import ResourceExists
 from .apps import bucket_out
 
@@ -76,9 +76,10 @@ async def add_bucket(
         if await session.scalar(select(Bucket).where(Bucket.name == bucket)):
             raise HTTPException(409, "이미 있는 버킷이에요")
         created = False
+        days = await app_settings.version_days(session)
         try:
             async with op.step(f"버킷 {bucket} 만들기"):
-                await run_in_threadpool(s3_admin.create_bucket, bucket, body.versioning)
+                await run_in_threadpool(s3_admin.create_bucket, bucket, body.versioning, days)
             created = True
             if body.access == "public":
                 async with op.step("공개 읽기 정책 걸기"):
@@ -107,7 +108,7 @@ async def add_bucket(
             raise HTTPException(500, "버킷 생성 실패 (정리함, 원인은 감사 로그에 있어요)") from e
     # commit 이 결과 불명 → 확인 후 성공이면 b 는 rollback 으로 만료됐다 → 다시 읽는다
     b = await session.scalar(select(Bucket).where(Bucket.name == bucket))
-    return await bucket_out(b)
+    return await bucket_out(b, days)
 
 
 async def _bucket_saved(bucket: str, s: AsyncSession) -> bool:
@@ -259,8 +260,9 @@ async def enable_versioning(
     """버저닝 켜기 (끌 수 없음). 이미 켜져 있으면 보관 규칙만 다시 적용한다."""
     b = await _bucket(session, name, bucket)
     b_name, b_id, reapply = b.name, b.id, b.versioning
+    days = await app_settings.version_days(session)
     try:
-        await run_in_threadpool(s3_admin.enable_versioning, b_name)
+        await run_in_threadpool(s3_admin.enable_versioning, b_name, days)
         b.versioning = True
         await ledger.commit_verified(session, lambda c: _versioning_saved(b_id, c), f"versioning {b_name}")
     except Exception as e:
@@ -269,9 +271,9 @@ async def enable_versioning(
         # RustFS 에 켰는데 장부만 못 바꿨으면 다시 눌러도 된다 (켜기는 여러 번 해도 같다)
         raise HTTPException(500, "버저닝을 켜지 못했어요. 다시 시도하세요 (원인은 감사 로그에 있어요)") from e
     await audit.record(session, actor, "bucket.versioning", b_name, app=name, reapply=reapply,
-                       version_days=get_settings().bucket_version_days)
+                       version_days=days)
     b = await session.scalar(select(Bucket).where(Bucket.id == b_id))
-    return await bucket_out(b)
+    return await bucket_out(b, days)
 
 
 async def _versioning_saved(bucket_id: int, s: AsyncSession) -> bool:

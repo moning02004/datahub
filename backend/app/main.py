@@ -11,7 +11,7 @@ from .config import get_settings
 from .db import init_db
 from .deps import current_actor
 from .services import mysql_admin, pg_admin
-from .routers import apps, audit, auth, buckets, catalog, db_users, health, keys, ops, overview, restore
+from .routers import apps, audit, auth, buckets, catalog, db_users, health, keys, ops, overview, restore, settings
 
 
 @asynccontextmanager
@@ -147,5 +147,5 @@ app.include_router(health.router)
 app.include_router(auth.router)
 _protected = [Depends(current_actor)]
 for r in (overview.router, apps.router, buckets.router, db_users.router, keys.router, catalog.router,
-          audit.router, restore.router, ops.router):
+          audit.router, restore.router, ops.router, settings.router):
     app.include_router(r, dependencies=_protected)

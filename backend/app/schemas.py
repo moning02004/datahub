@@ -296,3 +296,20 @@ class OpProgressOut(BaseModel):
     """앱 등록·DB/버킷/계정/키 추가의 진행 단계 (services/progress.py). 비밀번호·시크릿은 담지 않는다."""
     steps: list[OpStepOut]
     elapsed_ms: int
+
+
+class SettingsOut(BaseModel):
+    """설정 화면 (services/app_settings.py). 저장한 값이 없으면 환경변수 값."""
+    bucket_version_days: int  # 버저닝 버킷의 이전 버전 보관 일수 (0 = 계속 보관)
+    bucket_version_days_env: int  # .env BUCKET_VERSION_DAYS (저장한 값이 없을 때 쓰는 기본값)
+    versioned_buckets: int  # 콘솔의 버저닝 버킷 수 (저장하면 이 버킷들에 규칙을 다시 넣는다)
+
+
+class SettingsIn(BaseModel):
+    bucket_version_days: int = Field(ge=0, le=3650)
+
+
+class SettingsSaved(BaseModel):
+    settings: SettingsOut
+    applied: list[str]  # 보관 규칙을 다시 넣은 버킷
+    failed: list[str]  # 못 넣은 버킷 (원인은 감사 로그) → 다시 저장하거나 버킷 ⋮ "보관 규칙 다시 적용"

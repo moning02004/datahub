@@ -19,7 +19,7 @@ from ..schemas import (
     DbGrantOut,
     DbUserOut,
 )
-from ..services import fs, ledger, locks, mysql_admin, naming, pg_admin, progress, s3_admin
+from ..services import app_settings, fs, ledger, locks, mysql_admin, naming, pg_admin, progress, s3_admin
 from ..services.errors import ResourceExists
 from ..services.limits import gather_limited, measure
 
@@ -44,13 +44,13 @@ def _failure_detail(msg: str, rolled_back: list[str], leftover: list[str]) -> st
     return ". ".join(parts)
 
 
-async def bucket_out(b: Bucket, deadline: float | None = None) -> BucketOut:
+async def bucket_out(b: Bucket, days: int, deadline: float | None = None) -> BucketOut:
     """사용량을 시간 안에 못 재면 bytes/objects = None (측정 불가)."""
     o = BucketOut.model_validate(b, from_attributes=True)
     if b.access == "public":
         o.public_url = s3_admin.public_url(b.name)
     if b.versioning:
-        o.version_days = get_settings().bucket_version_days
+        o.version_days = days
     usage = await measure(run_in_threadpool(s3_admin.bucket_usage, b.name, deadline), f"bucket {b.name}",
                           deadline=deadline)
     if usage is not None:
@@ -58,9 +58,9 @@ async def bucket_out(b: Bucket, deadline: float | None = None) -> BucketOut:
     return o
 
 
-async def buckets_out(buckets: list[Bucket]) -> list[BucketOut]:
+async def buckets_out(buckets: list[Bucket], days: int) -> list[BucketOut]:
     deadline = time.monotonic() + get_settings().external_timeout
-    return await gather_limited(bucket_out(b, deadline) for b in buckets)
+    return await gather_limited(bucket_out(b, days, deadline) for b in buckets)
 
 
 def _db_sizes(app: App, pg_sizes: dict | None, my_sizes: dict | None) -> dict[str, int | None]:
@@ -98,8 +98,9 @@ async def list_apps(session: AsyncSession = Depends(get_session)):
     apps = (await session.scalars(
         select(App).order_by(App.name).options(selectinload(App.buckets), selectinload(App.databases))
     )).all()
+    days = await app_settings.version_days(session)
     (pg, my), all_buckets = await asyncio.gather(
-        _sizes({a.db_engine for a in apps}), buckets_out([b for a in apps for b in a.buckets])
+        _sizes({a.db_engine for a in apps}), buckets_out([b for a in apps for b in a.buckets], days)
     )
     by_name = {b.name: b for b in all_buckets}
     out = []
@@ -122,7 +123,8 @@ async def get_app(name: str, session: AsyncSession = Depends(get_session)):
     )
     if not app:
         raise HTTPException(404, "app not found")
-    (pg, my), buckets = await asyncio.gather(_sizes({app.db_engine}), buckets_out(app.buckets))
+    days = await app_settings.version_days(session)
+    (pg, my), buckets = await asyncio.gather(_sizes({app.db_engine}), buckets_out(app.buckets, days))
     d = AppDetail(name=app.name, db_engine=app.db_engine, buckets=buckets, volume_path=app.volume_path,
                   volume_quota_gb=app.volume_quota_gb, created_at=app.created_at)
     d.usage = await _usage(app, pg, my, buckets)
@@ -170,6 +172,7 @@ async def _app_saved(name: str, s: AsyncSession) -> bool:
 
 async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCreate, op: progress.Op) -> AppCreated:
     s = get_settings()
+    days = await app_settings.version_days(session)  # 버저닝 버킷의 이전 버전 보관 일수 (설정 화면)
     async with op.step("장부에서 같은 이름 확인"):
         if await session.scalar(select(App).where(App.name == name)):
             raise HTTPException(409, "app already exists")
@@ -207,7 +210,7 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
         for spec in body.buckets:
             bucket = naming.bucket_name(name, spec.suffix)
             async with op.step(f"버킷 {bucket} 만들기"):
-                await run_in_threadpool(s3_admin.create_bucket, bucket, spec.versioning)
+                await run_in_threadpool(s3_admin.create_bucket, bucket, spec.versioning, days)
             undo.append((f"bucket {bucket}", lambda bucket=bucket: run_in_threadpool(s3_admin.delete_bucket, bucket)))
             if spec.access == "public":
                 async with op.step(f"버킷 {bucket} 공개 읽기 정책 걸기"):

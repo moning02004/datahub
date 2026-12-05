@@ -112,9 +112,10 @@ function VersioningDialog({ app, bucket, reapply, days, onClose }: {
           ? <div className="notice notice-ok" role="status">보관 규칙을 다시 넣었어요.</div>
           : <ul className="small" style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 6 }}>
             {days
-              ? <li>덮어쓰거나 지운 파일의 이전 버전을 <b>{days}일</b> 뒤 지워요 (설정 <span className="mono">BUCKET_VERSION_DAYS</span>).</li>
-              : <li>설정이 0(계속 보관)이라 보관 규칙을 지워요. 이전 버전이 계속 쌓여요.</li>}
-            <li>이번 업데이트 전에 버저닝을 켰거나 보관 기간 설정을 바꿨을 때 쓰세요.</li>
+              ? <li>덮어쓰거나 지운 파일의 이전 버전을 <b>{days}일</b> 뒤 지워요.</li>
+              : <li>보관 기간이 &quot;계속 보관&quot;이라 보관 규칙을 지워요. 이전 버전이 계속 쌓여요.</li>}
+            <li>보관 기간은 <Link href="/settings">설정</Link>에서 바꿔요. 거기서 저장하면 모든 버저닝 버킷에 한꺼번에 적용돼요.</li>
+            <li>이 버킷만 규칙 적용에 실패했거나, 예전에 버저닝을 켠 버킷일 때 쓰세요.</li>
             <li>파일과 이전 버전은 그대로예요. 규칙만 바뀌어요.</li>
           </ul>}
         {error && <div className="notice notice-danger" role="alert">{error}</div>}

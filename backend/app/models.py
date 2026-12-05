@@ -115,3 +115,13 @@ class AuditLog(Base):
     target: Mapped[str] = mapped_column(String(128))
     ok: Mapped[bool] = mapped_column(default=True)
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class Setting(Base):
+    """콘솔 설정 (화면에서 바꾸는 값, 재시작 없이 적용). 값이 없으면 환경변수 기본값을 쓴다 (services/app_settings.py)."""
+
+    __tablename__ = "settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON)  # {"v": 값}
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
