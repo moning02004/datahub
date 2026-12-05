@@ -66,7 +66,8 @@ class Settings(BaseSettings):
     # 버저닝 버킷의 이전 버전(덮어쓴·지운 파일) 보관 일수. 지나면 RustFS 수명 주기 규칙이 지운다. 0 = 계속 보관(디스크가 계속 는다)
     bucket_version_days: int = 30
     restore_tmp_dir: str | None = None
-
+    # 배포된 릴리스 (CI 가 이미지에 넣는다, 설정 화면에 표시). 로컬 빌드는 dev
+    app_version: str = "dev"
 
     @property
     def console_url(self) -> str:

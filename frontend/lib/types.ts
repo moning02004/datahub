@@ -125,4 +125,18 @@ export interface AppSettings {
   bucket_version_days_env: number;
   versioned_buckets: number;
 }
+/** 설정 화면 시스템 정보·보안 점검 (읽기 전용, .env 값) */
+export interface SystemInfo {
+  version: string;
+  public_host: string;
+  pg_port: number;
+  mysql_port: number;
+  s3_endpoint: string;
+  s3_region: string;
+  app_host_pattern: string;
+  session_hours: number;
+  cookie_secure: boolean;
+  /** 고칠 것 (null = 시간 안에 점검하지 못함) */
+  security: string[] | null;
+}
 export interface SettingsSaved { settings: AppSettings; applied: string[]; failed: string[] }

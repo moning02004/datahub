@@ -305,6 +305,20 @@ class SettingsOut(BaseModel):
     versioned_buckets: int  # 콘솔의 버저닝 버킷 수 (저장하면 이 버킷들에 규칙을 다시 넣는다)
 
 
+class SystemInfo(BaseModel):
+    """설정 화면 '시스템 정보'·'보안 점검' (읽기 전용 — 바꾸려면 .env)."""
+    version: str  # 배포된 릴리스 (APP_VERSION)
+    public_host: str  # 앱에 내려주는 data VM 주소
+    pg_port: int
+    mysql_port: int
+    s3_endpoint: str  # 앱에 내려주는 S3 주소
+    s3_region: str
+    app_host_pattern: str  # MySQL 앱 계정 접속 허용 대역
+    session_hours: int
+    cookie_secure: bool
+    security: list[str] | None  # 보안 점검에서 고칠 것 (None = 시간 안에 점검하지 못함)
+
+
 class SettingsIn(BaseModel):
     bucket_version_days: int = Field(ge=0, le=3650)
 
@@ -312,4 +326,4 @@ class SettingsIn(BaseModel):
 class SettingsSaved(BaseModel):
     settings: SettingsOut
     applied: list[str]  # 보관 규칙을 다시 넣은 버킷
-    failed: list[str]  # 못 넣은 버킷 (원인은 감사 로그) → 다시 저장하거나 버킷 ⋮ "보관 규칙 다시 적용"
+    failed: list[str]  # 못 넣은 버킷 (원인은 감사 로그) → 다시 저장하면 전부 다시 넣는다

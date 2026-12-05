@@ -1,6 +1,9 @@
 """설정 화면: 재시작 없이 바꾸는 콘솔 설정 (services/app_settings.py).
 
-지금은 버저닝 버킷의 이전 버전 보관 일수 하나. 저장하면 콘솔의 버저닝 버킷 전부에 RustFS 수명 주기 규칙을 다시 넣는다
+- 버저닝 버킷의 이전 버전 보관 일수 (PUT).
+- 시스템 정보·보안 점검 (GET /system, 읽기 전용 — 바꾸려면 .env).
+
+보관 일수는 저장하면 콘솔의 버저닝 버킷 전부에 RustFS 수명 주기 규칙을 다시 넣는다
 (같은 값으로 다시 저장 = 전체 다시 적용). 일부 버킷이 실패해도 설정은 저장되고, 실패한 버킷을 응답·감사 로그에 남긴다.
 """
 
@@ -14,8 +17,8 @@ from ..config import get_settings
 from ..db import get_session
 from ..deps import current_actor
 from ..models import Bucket
-from ..schemas import SettingsIn, SettingsOut, SettingsSaved
-from ..services import app_settings, progress, s3_admin
+from ..schemas import SettingsIn, SettingsOut, SettingsSaved, SystemInfo
+from ..services import app_settings, limits, progress, s3_admin, security
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -31,6 +34,18 @@ async def _out(session: AsyncSession) -> SettingsOut:
 @router.get("", response_model=SettingsOut)
 async def get_settings_view(session: AsyncSession = Depends(get_session)):
     return await _out(session)
+
+
+@router.get("/system", response_model=SystemInfo)
+async def system_info():
+    """시스템 정보와 보안 점검 (읽기 전용). 서비스가 멈춰도 화면이 같이 멈추지 않게 점검은 시간 제한 안에서."""
+    s = get_settings()
+    return SystemInfo(
+        version=s.app_version, public_host=s.public_host, pg_port=s.pg_port, mysql_port=s.mysql_port,
+        s3_endpoint=s.s3_public_url, s3_region=s.s3_region, app_host_pattern=s.app_host_pattern,
+        session_hours=s.session_hours, cookie_secure=s.cookie_secure,
+        security=await limits.measure(security.checks(), "security checks"),
+    )
 
 
 @router.put("", response_model=SettingsSaved)

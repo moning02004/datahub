@@ -83,7 +83,7 @@ export default function SettingsForm({ initial }: { initial: AppSettings }) {
         {result && result.failed.length > 0 && (
           <div className="notice notice-warn" role="alert"><div>
             설정은 저장했지만 버킷 {result.failed.length}개에 규칙을 넣지 못했어요: <span className="mono">{result.failed.join(", ")}</span>.
-            {" "}다시 저장하거나 버킷 ⋮ &quot;보관 규칙 다시 적용&quot;을 눌러 주세요 (원인은 감사 로그에 있어요).
+            {" "}같은 값으로 다시 저장하면 모든 버저닝 버킷에 다시 넣어요 (원인은 감사 로그에 있어요).
           </div></div>
         )}
         {error && <div className="notice notice-danger" role="alert">{error}</div>}

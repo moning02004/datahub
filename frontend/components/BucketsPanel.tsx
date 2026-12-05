@@ -20,7 +20,7 @@ const EXPIRY = [
 ];
 const errText = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
 
-type Modal = { kind: "add" } | { kind: "presign"; bucket: string } | { kind: "versioning"; bucket: string; reapply: boolean; days: number | null } | null;
+type Modal = { kind: "add" } | { kind: "presign"; bucket: string } | { kind: "versioning"; bucket: string } | null;
 
 /** 버저닝 설명 (이전 버전 보관 기간) */
 export const versionHint = (days: number | null | undefined) =>
@@ -65,9 +65,8 @@ export default function BucketsPanel({ app, buckets }: { app: string; buckets: B
                         pub && !!b.public_url && { label: "공개 주소 복사", icon: <IconGlobe size={15} />, copy: `${b.public_url}/` },
                         { label: "버킷 이름 복사", icon: <IconCopy size={15} />, copy: b.name },
                         "divider",
-                        b.versioning
-                          ? { label: "보관 규칙 다시 적용", icon: <IconHistory size={15} />, onSelect: () => setModal({ kind: "versioning", bucket: b.name, reapply: true, days: b.version_days }) }
-                          : { label: "버저닝 켜기", icon: <IconHistory size={15} />, onSelect: () => setModal({ kind: "versioning", bucket: b.name, reapply: false, days: null }) },
+                        // 켜진 버킷의 보관 규칙은 설정 화면에서 한꺼번에 (버킷마다 따로 정하는 값이 아니다)
+                        ...(b.versioning ? [] : [{ label: "버저닝 켜기", icon: <IconHistory size={15} />, onSelect: () => setModal({ kind: "versioning", bucket: b.name }) }]),
                       ]} />
                     </td>
                   </tr>
@@ -80,48 +79,16 @@ export default function BucketsPanel({ app, buckets }: { app: string; buckets: B
 
       {modal?.kind === "add" && <AddBucketDialog app={app} onClose={close} />}
       {modal?.kind === "presign" && <PresignDialog app={app} bucket={modal.bucket} onClose={close} />}
-      {modal?.kind === "versioning" && <VersioningDialog app={app} bucket={modal.bucket} reapply={modal.reapply} days={modal.days} onClose={close} />}
+      {modal?.kind === "versioning" && <VersioningDialog app={app} bucket={modal.bucket} onClose={close} />}
     </section>
   );
 }
 
-/** 버저닝 켜기, 또는 이미 켜진 버킷에 보관 규칙 다시 적용 (같은 API — 여러 번 해도 결과가 같다) */
-function VersioningDialog({ app, bucket, reapply, days, onClose }: {
-  app: string; bucket: string; reapply: boolean; days: number | null; onClose: () => void;
-}) {
+/** 버저닝 켜기 (보관 기간은 설정 화면 값) */
+function VersioningDialog({ app, bucket, onClose }: { app: string; bucket: string; onClose: () => void }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
-  if (reapply) {
-    return (
-      <Dialog open onClose={onClose} busy={busy} title="보관 규칙 다시 적용"
-        description={<><span className="mono">{bucket}</span> 의 이전 버전 보관 규칙을 지금 설정에 맞춰 다시 넣어요.</>}
-        footer={done
-          ? <button type="button" className="btn btn-primary" onClick={onClose}>닫기</button>
-          : <>
-            <button type="button" className="btn" onClick={onClose} disabled={busy}>취소</button>
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={async () => {
-              setBusy(true); setError(null);
-              try { await api.enableVersioning(app, bucket); setDone(true); router.refresh(); }
-              catch (e) { setError(errText(e)); }
-              finally { setBusy(false); }
-            }}>{busy ? "적용하는 중…" : "다시 적용"}</button>
-          </>}>
-        {done
-          ? <div className="notice notice-ok" role="status">보관 규칙을 다시 넣었어요.</div>
-          : <ul className="small" style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 6 }}>
-            {days
-              ? <li>덮어쓰거나 지운 파일의 이전 버전을 <b>{days}일</b> 뒤 지워요.</li>
-              : <li>보관 기간이 &quot;계속 보관&quot;이라 보관 규칙을 지워요. 이전 버전이 계속 쌓여요.</li>}
-            <li>보관 기간은 <Link href="/settings">설정</Link>에서 바꿔요. 거기서 저장하면 모든 버저닝 버킷에 한꺼번에 적용돼요.</li>
-            <li>이 버킷만 규칙 적용에 실패했거나, 예전에 버저닝을 켠 버킷일 때 쓰세요.</li>
-            <li>파일과 이전 버전은 그대로예요. 규칙만 바뀌어요.</li>
-          </ul>}
-        {error && <div className="notice notice-danger" role="alert">{error}</div>}
-      </Dialog>
-    );
-  }
   return (
     <Dialog open onClose={onClose} busy={busy} title="버저닝 켜기"
       description={<><span className="mono">{bucket}</span> 의 파일을 덮어쓰거나 지워도 이전 버전이 남아요.</>}
@@ -136,7 +103,7 @@ function VersioningDialog({ app, bucket, reapply, days, onClose }: {
       </>}>
       <ul className="small" style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 6 }}>
         <li>켠 뒤에는 끌 수 없어요 (S3 와 같아요).</li>
-        <li>이전 버전도 디스크를 써요. 보관 기간이 지나면 자동으로 지워져요.</li>
+        <li>이전 버전도 디스크를 써요. 보관 기간(<Link href="/settings">설정</Link>에서 바꿔요)이 지나면 자동으로 지워져요.</li>
         <li>켜기 전에 덮어쓰거나 지운 파일은 되살릴 수 없어요.</li>
       </ul>
       {error && <div className="notice notice-danger" role="alert">{error}</div>}

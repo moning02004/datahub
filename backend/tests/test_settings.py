@@ -67,3 +67,38 @@ def test_zero_keeps_forever_and_failures_are_reported(client, fake_s3, monkeypat
 def test_range_validated(client):  # noqa: F811
     assert client.put("/settings", json={"bucket_version_days": -1}).status_code == 422
     assert client.put("/settings", json={"bucket_version_days": 3651}).status_code == 422
+
+
+def test_system_info_and_security(client, monkeypatch):  # noqa: F811
+    from app.routers import settings as settings_router
+
+    s = get_settings()
+    monkeypatch.setattr(s, "app_version", "v20261205-7")
+    monkeypatch.setattr(s, "public_host", "192.168.0.104")
+
+    async def checks():
+        return ["Postgres 슈퍼유저가 모든 주소에서 접속 가능 (pg_hba)"]
+
+    monkeypatch.setattr(settings_router.security, "checks", checks)
+    r = client.get("/settings/system").json()
+    assert r["version"] == "v20261205-7" and r["public_host"] == "192.168.0.104"
+    assert r["security"] == ["Postgres 슈퍼유저가 모든 주소에서 접속 가능 (pg_hba)"]
+    # 관리자 자격은 내려보내지 않는다
+    monkeypatch.setattr(s, "pg_superpass", "pg-secret-123")
+    monkeypatch.setattr(s, "rustfs_root_password", "s3-secret-456")
+    body = client.get("/settings/system").text
+    assert "pg-secret-123" not in body and "s3-secret-456" not in body
+
+
+def test_system_info_security_timeout_is_null(client, monkeypatch):  # noqa: F811
+    import asyncio
+
+    from app.routers import settings as settings_router
+
+    async def slow():
+        await asyncio.sleep(5)
+        return []
+
+    monkeypatch.setattr(settings_router.security, "checks", slow)
+    monkeypatch.setattr(get_settings(), "external_timeout", 0.1)
+    assert client.get("/settings/system").json()["security"] is None  # 점검 못 함 ≠ 고칠 것 없음

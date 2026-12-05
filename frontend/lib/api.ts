@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import type {
-  AppCreate, AppCreated, AppSettings, SettingsSaved, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
+  AppCreate, AppCreated, AppSettings, SystemInfo, SettingsSaved, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
   Deleted, DbUserSecret, KeyCreate, KeyCreated, KeyItem, Me, ObjectEntry, ObjectVersion, OpProgress, Overview, PresignRequest, Presigned, RestoreJob,
   RestoreMode,
 } from "./types";
@@ -90,6 +90,7 @@ export const api = {
   downloadUrl: (app: string, bucket: string, key: string, inline = false, versionId?: string) =>
     req<Presigned>(`/apps/${enc(app)}/buckets/${enc(bucket)}/download-url?key=${enc(key)}&inline=${inline}${versionId ? `&version_id=${enc(versionId)}` : ""}`),
   settings: () => req<AppSettings>("/settings"),
+  systemInfo: () => req<SystemInfo>("/settings/system"),
   saveSettings: (bucketVersionDays: number, opId?: string) =>
     req<SettingsSaved>("/settings", withOp({ method: "PUT", body: JSON.stringify({ bucket_version_days: bucketVersionDays }) }, opId)),
   enableVersioning: (app: string, bucket: string) => req<Bucket>(`/apps/${enc(app)}/buckets/${enc(bucket)}/versioning`, { method: "PUT" }),

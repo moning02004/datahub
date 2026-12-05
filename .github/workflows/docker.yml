@@ -83,7 +83,9 @@ jobs:
         include:
           - name: api
             context: backend
-            build-args: ""
+            # 설정 화면에 보여 줄 릴리스 이름 (PR 빌드도 같은 형식, 푸시는 안 함)
+            build-args: |
+              APP_VERSION=${{ needs.version.outputs.tag }}
           - name: web
             context: frontend
             # next.config 의 rewrites 대상은 빌드 때 고정된다 (docker-compose.yml 과 같은 값)

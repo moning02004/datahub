@@ -10,7 +10,7 @@ from sqlalchemy.engine import make_url
 from .config import get_settings
 from .db import init_db
 from .deps import current_actor
-from .services import mysql_admin, pg_admin
+from .services import mysql_admin, pg_admin, security
 from .routers import apps, audit, auth, buckets, catalog, db_users, health, keys, ops, overview, restore, settings
 
 
@@ -41,19 +41,8 @@ async def startup_hardening() -> None:
 
 
 async def security_warnings() -> list[str]:
-    """배포 설정 점검 (바꾸지는 않고 경고만 — 잘못 바꾸면 관리자 접속이 끊긴다). README '권한 최소화' 참고."""
-    s = get_settings()
-    out = []
-    if make_url(s.console_url).username == s.pg_superuser:
-        out.append("콘솔 메타DB 에 PG 슈퍼유저로 접속 중: .env 에 CONSOLE_DB_PASSWORD 를 설정하세요")
-    for msg, check in (("Postgres 슈퍼유저가 모든 주소에서 접속 가능 (pg_hba)", pg_admin.superuser_reachable_from_anywhere),
-                       ("MySQL root 접속 허용 호스트가 와일드카드('%' 등): api 고정 IP(CONSOLE_API_IP)로 제한하세요",
-                        mysql_admin.root_from_anywhere)):
-        try:
-            if await check():
-                out.append(msg)
-        except Exception as e:  # noqa: BLE001
-            log.info("security check skipped (%s): %s", msg, e)
+    """배포 설정 점검 결과를 로그에 남긴다 (services/security.py — 설정 화면에도 보인다)."""
+    out = await security.checks()
     for m in out:
         log.warning("보안 점검: %s", m)
     return out
