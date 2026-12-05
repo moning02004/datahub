@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 import boto3
 import httpx
 from botocore.auth import SigV4Auth
+from botocore.exceptions import ClientError
 from botocore.awsrequest import AWSRequest
 from botocore.config import Config
 from botocore.credentials import Credentials
@@ -129,6 +130,12 @@ def enable_versioning(bucket: str) -> None:
             "NoncurrentVersionExpiration": {"NoncurrentDays": days},
             "Expiration": {"ExpiredObjectDeleteMarker": True},
         }]})
+    else:  # 0 = 계속 보관 → 예전에 넣은 규칙이 있으면 지운다 (다시 적용할 때 설정과 맞추기)
+        try:
+            c.delete_bucket_lifecycle(Bucket=bucket)
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") not in ("NoSuchLifecycleConfiguration", "404"):
+                raise
 
 
 def delete_bucket(bucket: str) -> None:

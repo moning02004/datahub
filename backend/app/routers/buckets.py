@@ -258,17 +258,17 @@ async def enable_versioning(
 ):
     """버저닝 켜기 (끌 수 없음). 이미 켜져 있으면 보관 규칙만 다시 적용한다."""
     b = await _bucket(session, name, bucket)
-    b_name, b_id = b.name, b.id
+    b_name, b_id, reapply = b.name, b.id, b.versioning
     try:
         await run_in_threadpool(s3_admin.enable_versioning, b_name)
         b.versioning = True
         await ledger.commit_verified(session, lambda c: _versioning_saved(b_id, c), f"versioning {b_name}")
     except Exception as e:
         await session.rollback()
-        await audit.record(session, actor, "bucket.versioning", b_name, ok=False, error=str(e))
+        await audit.record(session, actor, "bucket.versioning", b_name, ok=False, reapply=reapply, error=str(e))
         # RustFS 에 켰는데 장부만 못 바꿨으면 다시 눌러도 된다 (켜기는 여러 번 해도 같다)
         raise HTTPException(500, "버저닝을 켜지 못했어요. 다시 시도하세요 (원인은 감사 로그에 있어요)") from e
-    await audit.record(session, actor, "bucket.versioning", b_name, app=name,
+    await audit.record(session, actor, "bucket.versioning", b_name, app=name, reapply=reapply,
                        version_days=get_settings().bucket_version_days)
     b = await session.scalar(select(Bucket).where(Bucket.id == b_id))
     return await bucket_out(b)

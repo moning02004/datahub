@@ -277,7 +277,12 @@ def test_enable_versioning_later(client, fake_versions):
     r = client.put("/apps/shop/buckets/shop-files/versioning")
     assert r.status_code == 200, r.text
     assert r.json()["versioning"] is True and ("enable", "shop-files") in fake_versions["vcalls"]
-    assert client.get("/audit").json()[0]["action"] == "bucket.versioning"
+    a = client.get("/audit").json()[0]
+    assert a["action"] == "bucket.versioning" and a["detail"]["reapply"] is False
+    # 이미 켜진 버킷에 다시 = 보관 규칙 다시 적용
+    r = client.put("/apps/shop/buckets/shop-files/versioning")
+    assert r.status_code == 200 and fake_versions["vcalls"].count(("enable", "shop-files")) == 2
+    assert client.get("/audit").json()[0]["detail"]["reapply"] is True
 
 
 def test_versions_restore_undelete_delete(client, fake_versions):

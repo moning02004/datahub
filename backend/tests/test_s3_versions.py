@@ -25,6 +25,12 @@ class FakeClient:
     def put_bucket_lifecycle_configuration(self, **kw):
         self.calls.append(("lifecycle", kw["LifecycleConfiguration"]["Rules"][0]))
 
+    def delete_bucket_lifecycle(self, **kw):
+        self.calls.append(("lifecycle_delete", kw["Bucket"]))
+        if getattr(self, "no_lifecycle", False):
+            from botocore.exceptions import ClientError
+            raise ClientError({"Error": {"Code": "NoSuchLifecycleConfiguration"}}, "DeleteBucketLifecycle")
+
     def delete_object(self, **kw):
         self.calls.append(("delete", kw.get("VersionId")))
 
@@ -77,5 +83,8 @@ def test_enable_versioning_sets_retention_rule(fake, monkeypatch):
     assert rule["NoncurrentVersionExpiration"] == {"NoncurrentDays": 30} and rule["Filter"] == {"Prefix": ""}
     monkeypatch.setattr(get_settings(), "bucket_version_days", 0)  # 0 = 계속 보관 → 규칙 없음
     c = fake()
+    s3_admin.enable_versioning("b")  # 예전 규칙은 지운다
+    assert c.calls == [("versioning", "Enabled"), ("lifecycle_delete", "b")]
+    c = fake()
+    c.no_lifecycle = True  # 규칙이 원래 없어도 성공
     s3_admin.enable_versioning("b")
-    assert c.calls == [("versioning", "Enabled")]
