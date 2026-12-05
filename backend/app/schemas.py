@@ -35,6 +35,13 @@ class Credentials(BaseModel):
     notes: list[str] = []
 
 
+class AppDeleted(BaseModel):
+    name: str
+    app_deleted: bool  # False 면 일부 리소스를 못 지워 앱이 남아 있다 (다시 삭제하면 남은 것만 다시 시도)
+    deleted: list[str]  # 지운 리소스 ("버킷 shop-files" 등)
+    failed: list[str]  # 못 지운 리소스 (원인은 감사 로그)
+
+
 class AppCreated(BaseModel):
     name: str
     created: list[str]

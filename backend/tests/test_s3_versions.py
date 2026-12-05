@@ -86,3 +86,52 @@ def test_enable_versioning_sets_retention_rule(fake, monkeypatch):
     c = fake()
     c.no_lifecycle = True  # 규칙이 원래 없어도 성공
     s3_admin.enable_versioning("b", 0)
+
+
+class EmptyingClient(FakeClient):
+    def __init__(self, pages, errors=None, exists=True):
+        super().__init__(pages)
+        self.errors, self.exists = errors, exists
+
+    def list_object_versions(self, **kw):
+        if not self.exists:
+            from botocore.exceptions import ClientError
+            raise ClientError({"Error": {"Code": "NoSuchBucket"}}, "ListObjectVersions")
+        return super().list_object_versions(**kw)
+
+    def delete_objects(self, **kw):
+        self.calls.append(("delete_objects", [(o["Key"], o["VersionId"]) for o in kw["Delete"]["Objects"]]))
+        return {"Errors": self.errors} if self.errors else {}
+
+    def list_multipart_uploads(self, **kw):
+        return {"Uploads": [{"Key": "big.bin", "UploadId": "u1"}]}
+
+    def abort_multipart_upload(self, **kw):
+        self.calls.append(("abort", kw["UploadId"]))
+
+    def delete_bucket(self, **kw):
+        self.calls.append(("delete_bucket", kw["Bucket"]))
+
+
+def test_empty_and_delete_bucket_removes_versions_markers_and_uploads(monkeypatch):
+    c = EmptyingClient([
+        {"Versions": [{"Key": "a", "VersionId": "v2"}, {"Key": "a", "VersionId": "v1"}],
+         "DeleteMarkers": [{"Key": "b", "VersionId": "m1"}]},
+        {"Versions": [{"Key": "c", "VersionId": "null"}]},  # 지우면서 다시 나열 (페이지 건너뛰기 방지)
+        {},
+    ])
+    monkeypatch.setattr(s3_admin, "client", lambda: c)
+    assert s3_admin.empty_and_delete_bucket("shop-files") == 4
+    assert c.calls[1] == ("delete_objects", [("a", "v2"), ("a", "v1"), ("b", "m1")])
+    assert ("abort", "u1") in c.calls and c.calls[-1] == ("delete_bucket", "shop-files")
+
+
+def test_empty_and_delete_bucket_errors_and_missing(monkeypatch):
+    c = EmptyingClient([{"Versions": [{"Key": "a", "VersionId": "v1"}]}], errors=[{"Key": "a", "Code": "AccessDenied"}])
+    monkeypatch.setattr(s3_admin, "client", lambda: c)
+    with pytest.raises(RuntimeError, match="AccessDenied"):
+        s3_admin.empty_and_delete_bucket("shop-files")
+    assert ("delete_bucket", "shop-files") not in c.calls  # 못 비웠으면 버킷 삭제 시도 안 함
+    gone = EmptyingClient([], exists=False)
+    monkeypatch.setattr(s3_admin, "client", lambda: gone)
+    assert s3_admin.empty_and_delete_bucket("shop-files") == 0  # 이미 없음 = 성공 (다시 시도 가능)

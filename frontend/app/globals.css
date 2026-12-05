@@ -102,6 +102,8 @@ h3 { margin: 0; font-size: 14px; font-weight: 650; }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-on); }
 .btn-primary:hover { background: var(--accent-h); border-color: var(--accent-h); color: var(--accent-on); }
 .btn-danger { background: var(--danger-solid); border-color: var(--danger-solid); color: #fff; }
+.btn-danger-ghost { color: var(--danger); border-color: var(--danger-line); }
+.btn-danger-ghost:hover { background: var(--danger-bg); border-color: var(--danger); color: var(--danger); }
 .btn-danger:hover { filter: brightness(.94); background: var(--danger-solid); color: #fff; }
 .btn-ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--text2); }
 .btn-ghost:hover { background: var(--hover); }

@@ -141,6 +141,32 @@ def delete_bucket(bucket: str) -> None:
     client().delete_bucket(Bucket=bucket)  # 비어 있을 때만 성공
 
 
+def empty_and_delete_bucket(bucket: str) -> int:
+    """버킷을 비우고(모든 버전·삭제 표시·올리다 만 업로드) 지운다 → 지운 객체 버전 수. 버킷이 없으면 그대로 끝 (다시 시도 가능).
+    지우면서 나열하면 페이지를 건너뛸 수 있어 매번 처음부터 다시 나열한다. RustFS 1.0.7 에서 확인."""
+    c = client()
+    n = 0
+    try:
+        while True:
+            page = c.list_object_versions(Bucket=bucket, MaxKeys=1000)
+            items = [{"Key": v["Key"], "VersionId": v["VersionId"]}
+                     for v in page.get("Versions", []) + page.get("DeleteMarkers", [])]
+            if not items:
+                break
+            r = c.delete_objects(Bucket=bucket, Delete={"Objects": items, "Quiet": True})
+            if r.get("Errors"):
+                e = r["Errors"][0]
+                raise RuntimeError(f"{len(r['Errors'])}개를 지우지 못함 (예: {e.get('Key')}: {e.get('Code')})")
+            n += len(items)
+        for u in c.list_multipart_uploads(Bucket=bucket).get("Uploads", []):
+            c.abort_multipart_upload(Bucket=bucket, Key=u["Key"], UploadId=u["UploadId"])
+        c.delete_bucket(Bucket=bucket)
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") != "NoSuchBucket":
+            raise
+    return n
+
+
 def public_read_policy(bucket: str) -> str:
     """익명 GetObject 만 허용 (목록 조회·쓰기는 불가). RustFS 에서 동작 확인함."""
     return json.dumps({
@@ -334,8 +360,13 @@ def issue_bucket_key(buckets: list[str], name: str, permission: str) -> tuple[st
     return c["accessKey"], c["secretKey"]
 
 
-def revoke_key(access_key_id: str) -> None:
-    _admin("DELETE", "delete-service-accounts", params={"accessKey": access_key_id})
+def revoke_key(access_key_id: str, missing_ok: bool = False) -> None:
+    try:
+        _admin("DELETE", "delete-service-accounts", params={"accessKey": access_key_id})
+    except RuntimeError as e:
+        # RustFS 1.0.7: 없는 키는 HTTP 400 "service account not exist"
+        if not (missing_ok and "not exist" in str(e)):
+            raise
 
 
 def list_keys() -> list[dict]:

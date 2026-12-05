@@ -15,6 +15,7 @@ from ..db import get_session
 from ..deps import current_actor
 from ..models import AccessKey, App, Bucket, Database, DbGrant, DbUser
 from ..schemas import (
+    AppDeleted,
     AccessKeyOut, AppCreate, AppCreated, AppDetail, AppOut, AppUsage, BucketOut, Credentials, DatabaseOut, DbEndpoint,
     DbGrantOut,
     DbUserOut,
@@ -275,3 +276,87 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
         raise HTTPException(status, _failure_detail(msg, rolled_back, leftover)) from e
 
     return AppCreated(name=name, created=created, credentials=Credentials(env=env, notes=notes))
+
+
+@router.delete("/{name}", response_model=AppDeleted)
+async def delete_app(
+    name: str, request: Request,
+    session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
+):
+    """앱 삭제: 키 회수 → 버킷 비우고 삭제(이전 버전 포함) → DB 삭제 → DB 계정 삭제 → 장부 정리. 되돌릴 수 없다.
+
+    하나가 실패해도 나머지는 계속한다 (지울 수 있는 건 지운다). 지운 리소스만 장부에서 빼고, 하나라도 남으면 앱은 남긴다
+    → 다시 삭제하면 남은 것만 다시 시도한다 (각 삭제는 이미 없으면 성공).
+    키를 먼저 회수해 비우는 동안 앱이 새 파일을 올리지 못하게 한다.
+    """
+    op = progress.begin(request)
+    async with locks.provisioning(session):
+        app = await session.scalar(
+            select(App).where(App.name == name).options(
+                selectinload(App.db_users).selectinload(DbUser.grants), selectinload(App.access_keys),
+                selectinload(App.buckets), selectinload(App.databases).selectinload(Database.grants),
+            )
+        )
+        if not app:
+            raise HTTPException(404, "app not found")
+        engine, app_id = app.db_engine, app.id
+        host_default = get_settings().app_host_pattern
+
+        def drop_db(db: str):
+            return pg_admin.drop_database(db) if engine == "postgres" else mysql_admin.drop_database(db)
+
+        def drop_user(u: DbUser):
+            return (pg_admin.drop_login(u.username) if engine == "postgres"
+                    else mysql_admin.drop_login(u.username, u.host_pattern or host_default))
+
+        # (화면·감사 로그 이름, 단계 이름, 실행, 장부 행)
+        plan = []
+        for k in app.access_keys:
+            kid = k.access_key_id
+            plan.append((f"액세스 키 {kid}", f"키 {kid} 회수", lambda kid=kid: run_in_threadpool(s3_admin.revoke_key, kid, True), k))
+        for b in app.buckets:
+            plan.append((f"버킷 {b.name}", f"버킷 {b.name} 비우고 삭제" + (" (이전 버전 포함)" if b.versioning else ""),
+                         lambda n=b.name: run_in_threadpool(s3_admin.empty_and_delete_bucket, n), b))
+        for d in app.databases:
+            plan.append((f"데이터베이스 {d.name}", f"데이터베이스 {d.name} 삭제", lambda n=d.name: drop_db(n), d))
+        for u in sorted(app.db_users, key=lambda u: u.role == "owner"):  # 소유자 계정은 마지막
+            plan.append((f"DB 계정 {u.username}", f"DB 계정 {u.username} 삭제", lambda u=u: drop_user(u), u))
+
+        deleted, failed, errors, gone = [], [], {}, []
+        for label, step, run, row in plan:
+            try:
+                async with op.step(step):
+                    await run()
+            except Exception as e:  # noqa: BLE001 — 나머지는 계속
+                log.warning("app delete %s: %s 실패: %r", name, label, e)
+                failed.append(label)
+                errors[label] = str(e)[:300]
+                continue
+            deleted.append(label)
+            gone.append((type(row), row.id))
+            await session.delete(row)
+        if not failed:
+            await session.delete(app)
+            gone.append((App, app_id))
+        audit.add(session, actor, "app.delete", name, ok=not failed, app_deleted=not failed, deleted=deleted,
+                  failed=failed, steps=op.summary(), **({"errors": errors} if errors else {}))
+        try:
+            async with op.step("장부에서 지우기 (commit)"):
+                await ledger.commit_verified(session, lambda c: _rows_gone(gone, c), f"delete app {name}")
+        except Exception as e:
+            await session.rollback()
+            await audit.record(session, actor, "app.delete", name, ok=False, deleted=deleted, failed=failed,
+                               error=str(e), steps=op.summary())
+            if isinstance(e, ledger.CommitUnknown):
+                raise HTTPException(503, "리소스는 지웠지만 장부 정리 결과를 확인하지 못했어요. "
+                                         "새로 고침해서 앱이 남아 있으면 다시 삭제하세요") from e
+            raise HTTPException(500, "리소스는 지웠지만 장부를 정리하지 못했어요. 다시 삭제하면 남은 것을 정리해요 "
+                                     "(원인은 감사 로그에 있어요)") from e
+    return AppDeleted(name=name, app_deleted=not failed, deleted=deleted, failed=failed)
+
+
+async def _rows_gone(gone: list[tuple[type, int]], s: AsyncSession) -> bool:
+    for model, row_id in gone:
+        if await s.scalar(select(model.id).where(model.id == row_id)):
+            return False
+    return True

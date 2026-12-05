@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import BucketsPanel from "@/components/BucketsPanel";
 import DbUsersPanel from "@/components/DbUsersPanel";
+import DeleteAppButton from "@/components/DeleteAppButton";
 import { IconChevron } from "@/components/Icons";
 import KeysPanel from "@/components/KeysPanel";
 import DatabasesPanel from "@/components/DatabasesPanel";
@@ -49,6 +50,7 @@ export default async function AppDetailPage({ params, searchParams }: {
             </div>
             <p>{when(app.created_at)} 등록</p>
           </div>
+          <DeleteAppButton app={app} />
         </div>
       </div>
 

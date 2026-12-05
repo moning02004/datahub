@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import type {
-  AppCreate, AppCreated, AppSettings, SystemInfo, SettingsSaved, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
+  AppCreate, AppCreated, AppDeleted, AppSettings, SystemInfo, SettingsSaved, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
   Deleted, DbUserSecret, KeyCreate, KeyCreated, KeyItem, Me, ObjectEntry, ObjectVersion, OpProgress, Overview, PresignRequest, Presigned, RestoreJob,
   RestoreMode,
 } from "./types";
@@ -77,6 +77,7 @@ export const api = {
     req<void>(`/apps/${enc(app)}/db-users/${enc(user)}`, withOp({ method: "DELETE" }, opId)),
 
   issueKey: (app: string, body: KeyCreate, opId?: string) => req<KeyCreated>(`/apps/${enc(app)}/keys`, withOp(post(body), opId)),
+  deleteApp: (app: string, opId?: string) => req<AppDeleted>(`/apps/${enc(app)}`, withOp({ method: "DELETE" }, opId)),
   revokeKey: (app: string, ak: string, opId?: string) => req<void>(`/apps/${enc(app)}/keys/${enc(ak)}`, withOp({ method: "DELETE" }, opId)),
 
   addBucket: (app: string, spec: BucketSpec, opId?: string) => req<Bucket>(`/apps/${enc(app)}/buckets`, withOp(post(spec), opId)),

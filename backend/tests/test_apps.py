@@ -51,7 +51,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(apps_router.s3_admin, "bucket_usage", lambda b, deadline=None: (0, 0))
     monkeypatch.setattr(apps_router.s3_admin, "issue_bucket_key",
                         lambda buckets, name, perm: (calls.append(("key.issue", tuple(buckets), perm)) or ("AKTEST", "SECRET")))
-    monkeypatch.setattr(apps_router.s3_admin, "revoke_key", lambda ak: calls.append(("key.revoke", ak)))
+    monkeypatch.setattr(apps_router.s3_admin, "revoke_key", lambda ak, missing_ok=False: calls.append(("key.revoke", ak)))
     with TestClient(app, headers={"X-Console-Request": "1"}) as c:
         c.calls = calls
         yield c
