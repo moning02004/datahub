@@ -10,6 +10,7 @@ import Dialog from "./Dialog";
 import { IconCheck, IconCopy, IconFolder, IconGlobe, IconHistory, IconLink, IconLock, IconPlus } from "./Icons";
 import { OpSteps, useOpProgress } from "./OpProgress";
 import RowMenu from "./RowMenu";
+import Select from "./Select";
 
 const SUFFIX_RE = /^[a-z0-9]([a-z0-9-]{0,19}[a-z0-9])?$/;
 const EXPIRY = [
@@ -214,12 +215,10 @@ export function PresignDialog({ app, bucket, onClose, initialKey = "" }: { app: 
         <span className="hint">{objects && objects.length === 0 ? "버킷이 비어 있어요." : "최근 파일 200개 중에서 고르거나 경로를 직접 입력하세요."}</span>
       </label>
       <div className="inline" style={{ gap: 16, alignItems: "flex-end" }}>
-        <label className="field" style={{ width: 180 }}>
+        <div className="field" style={{ width: 180 }}>
           <span>유효 시간</span>
-          <select value={expires} onChange={(e) => setExpires(Number(e.target.value))}>
-            {EXPIRY.map((x) => <option key={x.sec} value={x.sec}>{x.label}</option>)}
-          </select>
-        </label>
+          <Select value={expires} options={EXPIRY.map((x) => ({ value: x.sec, label: x.label }))} onChange={setExpires} label="유효 시간" />
+        </div>
         <label className="inline" style={{ gap: 8, height: 40 }}><input type="checkbox" checked={download} onChange={(e) => setDownload(e.target.checked)} /> 열지 않고 내려받게</label>
       </div>
       {error && <div className="notice notice-danger" role="alert">{error}</div>}

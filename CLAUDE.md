@@ -62,7 +62,7 @@ frontend/
                        / (개요), /apps/new, /apps/[name]?tab=overview|database|buckets|keys,
                        /databases, /buckets, /keys, /audit, /settings
   app/api/restore-upload, object-upload  큰 업로드 스트리밍 전달 (rewrite 대신, lib/stream-proxy.ts)
-  components/          TopBar·NavLinks·UserMenu·ThemeToggle, Dialog, SecretBlock, Icons,
+  components/          TopBar·NavLinks·UserMenu·ThemeToggle, Dialog, Select(드롭다운), InfoTip, SecretBlock, Icons,
                        RowMenu(⋮ 메뉴·copy·toast), DatabasesPanel, DbUsersPanel, BucketsPanel, KeysPanel, ObjectBrowser,
                        RestoreDialog(useRestoreJobs), NewAppForm, DiskMeter, OpProgress(useOpProgress·OpSteps)
   lib/                 api.ts (fetch 래퍼, 401 → /login), server-api.ts (서버 컴포넌트용: 로그인 쿠키 전달),
@@ -157,6 +157,7 @@ docker compose pull && docker compose up -d
 - 프런트 색상은 `globals.css`의 CSS 변수만 쓴다. 하드코딩 색 추가 금지 (위험 버튼은 `--danger-solid`). 라이트/다크 둘 다에서 확인. 다크 값은 `[data-theme="dark"]`와 OS 설정용 `@media` 블록 두 곳에 같이 고친다.
 - 데이터 종류 색: 버킷/Postgres `--c-bucket`, DB/MySQL `--c-db`, 볼륨 `--c-vol`, 백업 `--c-backup`. 강조 `--accent`(버튼 배경), `--accent-ink`(글자·링크), `--accent-soft`(옅은 배경).
 - 공용 클래스(`.card`, `.btn-*`, `.badge-*`, `.choice`, `.field`, `.stat`, `.tabs`, `.notice-*`, `dialog.dialog`)를 먼저 쓴다. 글꼴은 Pretendard, `.mono`는 키·DB 이름·URL 같은 식별자에만 (숫자는 `.num` = tabular-nums).
+- 드롭다운은 네이티브 `<select>` 대신 `components/Select.tsx`(listbox, 열린 <dialog> 안이면 그 안에 띄움). `<select>` 새로 쓰지 않는다.
 - 확인·입력이 필요한 작업은 `Dialog`(네이티브 <dialog>)로 띄운다. `window.confirm/alert` 쓰지 않는다. 비밀번호·시크릿은 `SecretBlock`으로 한 번만 보여준다.
 - 표의 행 작업은 `RowMenu`(⋮ 메뉴, `td.actions` 열)로 모은다. 버튼을 행에 늘어놓지 않는다. 서버 컴포넌트에서는 `href`·`copy` 항목만 넘길 수 있다.
 - 목록 표의 열 순서: 앱 › 이름 › 식별 정보(엔진·공개 범위·키 ID·권한) › 부수 정보(크기·파일 수·날짜) › ⋮

@@ -9,6 +9,7 @@ import Dialog from "./Dialog";
 import { IconKey, IconPlus, IconTrash, IconUser } from "./Icons";
 import InfoTip from "./InfoTip";
 import RowMenu from "./RowMenu";
+import Select from "./Select";
 
 const MIN = 12;
 const USER_RE = /^[a-z][a-z0-9_.-]{1,31}$/;
@@ -16,6 +17,7 @@ const errText = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
 
 export const ROLE_LABEL: Record<ConsoleRole, string> = { owner: "최고관리자", admin: "중간관리자", viewer: "보기 전용" };
 const ROLES: ConsoleRole[] = ["owner", "admin", "viewer"];
+const ROLE_OPTIONS = ROLES.map((r) => ({ value: r, label: ROLE_LABEL[r] }));
 
 type Modal =
   | { kind: "add" }
@@ -68,11 +70,9 @@ export default function AccountsCard({ users }: { users: ConsoleUser[] }) {
                   <td className="small muted" suppressHydrationWarning>{u.last_login_at ? ago(u.last_login_at) : "없음"}</td>
                   <td>
                     {owner ? (
-                      <select className="select-sm" value={u.role} disabled={locked} aria-label={`${u.username} 역할`}
+                      <Select size="sm" value={u.role} options={ROLE_OPTIONS} disabled={locked} label={`${u.username} 역할`}
                         title={u.role === "owner" && owners <= 1 ? "마지막 최고관리자는 역할을 바꿀 수 없어요" : undefined}
-                        onChange={(e) => changeRole(u, e.target.value as ConsoleRole)}>
-                        {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
-                      </select>
+                        onChange={(r) => changeRole(u, r)} />
                     ) : <span className="badge">{ROLE_LABEL[u.role]}</span>}
                   </td>
                   <td className="actions">
@@ -144,11 +144,9 @@ function AddUserDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
       <label className="field"><span>이름</span>
         <input type="text" value={name} onChange={(e) => setName(e.target.value)} maxLength={64} autoComplete="off" />
       </label>
-      <label className="field"><span>역할</span>
-        <select value={role} onChange={(e) => setRole(e.target.value as ConsoleRole)}>
-          {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
-        </select>
-      </label>
+      <div className="field"><span>역할</span>
+        <Select value={role} options={ROLE_OPTIONS} onChange={setRole} label="역할" />
+      </div>
       <PasswordFields pw={pw} setPw={setPw} again={again} setAgain={setAgain} label="비밀번호" />
       {error && <div className="notice notice-danger" role="alert">{error}</div>}
     </Dialog>
