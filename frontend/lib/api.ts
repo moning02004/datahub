@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import type {
-  AppCreate, AppCreated, AppDeleted, AppSettings, SystemInfo, ConsoleUser, SettingsSaved, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
+  AppCreate, AppCreated, AppDeleted, AppSettings, SystemInfo, ConsoleUser, Addresses, AddressesOut, SettingsSaved, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
   Deleted, DbUserSecret, KeyCreate, KeyCreated, KeyItem, Me, ObjectEntry, ObjectVersion, OpProgress, Overview, PresignRequest, Presigned, RestoreJob,
   RestoreMode,
 } from "./types";
@@ -93,6 +93,8 @@ export const api = {
   settings: () => req<AppSettings>("/settings"),
   systemInfo: () => req<SystemInfo>("/settings/system"),
   users: () => req<ConsoleUser[]>("/users"),
+  addresses: () => req<AddressesOut>("/settings/addresses"),
+  saveAddresses: (a: Addresses) => req<AddressesOut>("/settings/addresses", { method: "PUT", body: JSON.stringify(a) }),
   addUser: (username: string, password: string) => req<ConsoleUser>("/users", post({ username, password })),
   deleteUser: (username: string) => req<void>(`/users/${enc(username)}`, { method: "DELETE" }),
   changePassword: (current: string, next: string) => req<void>("/users/me/password", { method: "PUT", body: JSON.stringify({ current, new: next }) }),

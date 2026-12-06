@@ -13,10 +13,11 @@ export default function SystemInfoCard({ info }: { info: SystemInfo }) {
 
   const rows: [string, string, string?][] = [
     ["배포 버전", info.version],
-    ["Postgres", `${info.public_host}:${info.pg_port}`],
-    ["MySQL", `${info.public_host}:${info.mysql_port}`],
+    ["Postgres (앱 접속)", `${info.public_host}:${info.pg_port}`],
+    ["MySQL (앱 접속)", `${info.public_host}:${info.mysql_port}`],
     ["MySQL 앱 계정 허용 대역", info.app_host_pattern],
     ["S3 주소", info.s3_endpoint, `리전 ${info.s3_region}`],
+    ["RustFS 콘솔", info.rustfs_console || "—"],
     ["로그인 유지", `${info.session_hours}시간`],
     ["보안 쿠키 (COOKIE_SECURE)", info.cookie_secure ? "켜짐 (HTTPS 전용)" : "꺼짐"],
   ];

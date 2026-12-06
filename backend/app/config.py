@@ -69,6 +69,8 @@ class Settings(BaseSettings):
     restore_tmp_dir: str | None = None
     # 배포된 릴리스 (CI 가 이미지에 넣는다, 설정 화면에 표시). 로컬 빌드는 dev
     app_version: str = "dev"
+    # RustFS 웹 콘솔 주소 (설정 화면에서도 바꿀 수 있음). 비우면 링크를 안 보여 준다
+    rustfs_console_url: str = ""
 
     @property
     def console_url(self) -> str:
@@ -81,7 +83,21 @@ class Settings(BaseSettings):
 
     @property
     def s3_public_url(self) -> str:
-        return (self.s3_public_endpoint or f"http://{self.public_host}:9000").rstrip("/")
+        """앱·서명 URL·공개 URL 에 쓰는 S3 주소: 설정 화면 값 → S3_PUBLIC_ENDPOINT → http://<PUBLIC_HOST>:9000"""
+        from .services.app_settings import S3_PUBLIC, cached
+        return (cached(S3_PUBLIC) or self.s3_public_endpoint or f"http://{self.public_host}:9000").rstrip("/")
+
+    @property
+    def db_public_host(self) -> str:
+        """앱에 내려주는 DB 호스트: 설정 화면 값 → PUBLIC_HOST"""
+        from .services.app_settings import DB_HOST, cached
+        return cached(DB_HOST) or self.public_host
+
+    @property
+    def rustfs_console(self) -> str:
+        """RustFS 웹 콘솔 주소 (화면에 링크). 설정 화면 값 → RUSTFS_CONSOLE_URL → 없음"""
+        from .services.app_settings import RUSTFS_CONSOLE, cached
+        return (cached(RUSTFS_CONSOLE) or self.rustfs_console_url).rstrip("/")
 
 
 @lru_cache

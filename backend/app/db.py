@@ -30,6 +30,8 @@ class Base(DeclarativeBase):
 
 async def get_session() -> AsyncIterator[AsyncSession]:
     async with SessionLocal() as session:
+        from .services import app_settings  # 순환 import 피하기
+        await app_settings.refresh_if_stale(session)  # 화면에서 바꾼 주소 설정 (30초마다)
         yield session
 
 

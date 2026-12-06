@@ -131,7 +131,7 @@ async def get_app(name: str, session: AsyncSession = Depends(get_session)):
     d.usage = await _usage(app, pg, my, buckets)
     if app.db_engine:
         s = get_settings()
-        d.db_endpoint = DbEndpoint(host=s.public_host, port=s.pg_port if app.db_engine == "postgres" else s.mysql_port)
+        d.db_endpoint = DbEndpoint(host=s.db_public_host, port=s.pg_port if app.db_engine == "postgres" else s.mysql_port)
     sizes = _db_sizes(app, pg, my)
     primary = naming.db_name(app.name) if app.db_engine else None
     d.databases = [DatabaseOut(name=x.name, created_at=x.created_at, bytes=sizes.get(x.name), primary=x.name == primary)
@@ -193,14 +193,14 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
                 async with op.step(f"데이터베이스 {db} 만들기"):
                     await pg_admin.create_app_db(db, user, pw)
                 undo.append((f"postgres database {db} + role {user}", lambda: pg_admin.drop_app_db(db, user)))
-                env["DATABASE_URL"] = f"postgres://{user}:{pw}@{s.public_host}:{s.pg_port}/{db}"
+                env["DATABASE_URL"] = f"postgres://{user}:{pw}@{s.db_public_host}:{s.pg_port}/{db}"
                 owner = DbUser(username=user, host_pattern=None, role="owner")
             else:
                 async with op.step(f"데이터베이스 {db} 만들기"):
                     await mysql_admin.create_app_db(db, user, pw, s.app_host_pattern)
                 undo.append((f"mysql database {db} + user {user}",
                              lambda: mysql_admin.drop_app_db(db, user, s.app_host_pattern)))
-                env |= {"DB_HOST": s.public_host, "DB_PORT": str(s.mysql_port), "DB_NAME": db,
+                env |= {"DB_HOST": s.db_public_host, "DB_PORT": str(s.mysql_port), "DB_NAME": db,
                         "DB_USER": user, "DB_PASSWORD": pw}
                 owner = DbUser(username=user, host_pattern=s.app_host_pattern, role="owner")
             database = Database(name=db)

@@ -102,3 +102,33 @@ def test_system_info_security_timeout_is_null(client, monkeypatch):  # noqa: F81
     monkeypatch.setattr(settings_router.security, "checks", slow)
     monkeypatch.setattr(get_settings(), "external_timeout", 0.1)
     assert client.get("/settings/system").json()["security"] is None  # 점검 못 함 ≠ 고칠 것 없음
+
+
+def test_addresses_apply_immediately(client, fake_s3, monkeypatch):  # noqa: F811
+    from app.services import app_settings
+
+    monkeypatch.setattr(app_settings, "_cache", {})
+    s = get_settings()
+    a = client.get("/settings/addresses").json()
+    assert a["s3_public_endpoint"] == "" and a["default_db_host"] == s.public_host
+    assert client.put("/settings/addresses", json={"s3_public_endpoint": "fs-api.example.com"}).status_code == 422
+    assert client.put("/settings/addresses", json={"db_host": "bad host!"}).status_code == 422
+    r = client.put("/settings/addresses", json={"s3_public_endpoint": "https://fs-api.example.com/",
+                                                "rustfs_console_url": "https://fs.example.com", "db_host": "db.example.com"})
+    assert r.status_code == 200 and r.json()["s3_public_endpoint"] == "https://fs-api.example.com"
+    # 바로 적용: 새 앱 접속 정보·시스템 정보
+    monkeypatch.setattr(apps_router.s3_admin, "create_bucket", lambda b, v=False, d=0: None)
+
+    async def create_pg(db, user, pw):
+        return None
+
+    monkeypatch.setattr(apps_router.pg_admin, "create_app_db", create_pg)
+    env = client.post("/apps", json={"name": "web", "db_engine": "postgres"}).json()["credentials"]["env"]
+    assert env["S3_ENDPOINT"] == "https://fs-api.example.com"
+    assert "@db.example.com:" in env["DATABASE_URL"]
+    info = client.get("/settings/system").json()
+    assert info["public_host"] == "db.example.com" and info["rustfs_console"] == "https://fs.example.com"
+    # 빈 값 = .env 기본값으로
+    client.put("/settings/addresses", json={})
+    assert get_settings().s3_public_url == (s.s3_public_endpoint or f"http://{s.public_host}:9000").rstrip("/")
+    assert any(x["action"] == "settings.addresses" for x in client.get("/audit").json())

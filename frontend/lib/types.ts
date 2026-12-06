@@ -132,9 +132,14 @@ export interface AppSettings {
 export interface ConsoleUser { username: string; created_at: string; password_changed_at: string; me: boolean }
 
 /** 설정 화면 시스템 정보·보안 점검 (읽기 전용, .env 값) */
+/** 설정 화면 주소 (빈 값 = .env 기본값) */
+export interface Addresses { s3_public_endpoint: string; rustfs_console_url: string; db_host: string }
+export interface AddressesOut extends Addresses { default_s3_public_endpoint: string; default_rustfs_console_url: string; default_db_host: string }
+
 export interface SystemInfo {
   version: string;
   public_host: string;
+  rustfs_console: string;
   pg_port: number;
   mysql_port: number;
   s3_endpoint: string;

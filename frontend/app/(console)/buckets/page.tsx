@@ -8,12 +8,16 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "버킷 · Data Console" };
 
 export default async function BucketsPage() {
-  const buckets = await api.buckets();
+  const [buckets, addr] = await Promise.all([api.buckets(), api.addresses().catch(() => null)]);
+  const rustfsConsole = addr ? addr.rustfs_console_url || addr.default_rustfs_console_url : "";
   const total = sumOrNull(...buckets.map((b) => b.bytes));
   return (
     <main className="container">
       <div className="page-header">
         <div><h1>버킷</h1></div>
+        {rustfsConsole && (
+          <a href={rustfsConsole} target="_blank" rel="noreferrer" className="btn">RustFS 콘솔 <IconArrowRight size={14} /></a>
+        )}
       </div>
       <section className="card" style={{ overflow: "hidden" }}>
         <div className="card-header"><div><h2>{buckets.length}개</h2><p>합계 {measured(total)}</p></div></div>

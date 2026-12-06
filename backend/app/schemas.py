@@ -315,7 +315,8 @@ class SettingsOut(BaseModel):
 class SystemInfo(BaseModel):
     """설정 화면 '시스템 정보'·'보안 점검' (읽기 전용 — 바꾸려면 .env)."""
     version: str  # 배포된 릴리스 (APP_VERSION)
-    public_host: str  # 앱에 내려주는 data VM 주소
+    public_host: str  # 앱에 내려주는 DB 호스트 (설정 화면 값 → PUBLIC_HOST)
+    rustfs_console: str  # RustFS 웹 콘솔 주소 (없으면 빈 값)
     pg_port: int
     mysql_port: int
     s3_endpoint: str  # 앱에 내려주는 S3 주소
@@ -341,6 +342,19 @@ class ConsoleUserCreate(BaseModel):
 class PasswordChange(BaseModel):
     current: str = Field(max_length=128)
     new: str = Field(max_length=128)
+
+
+class Addresses(BaseModel):
+    """설정 화면 '주소'. 빈 값 = .env 기본값 (default_* 로 보여 준다)."""
+    s3_public_endpoint: str = Field(default="", max_length=255)  # fs-api: 앱·서명 URL·공개 URL 의 S3 주소
+    rustfs_console_url: str = Field(default="", max_length=255)  # fs: RustFS 웹 콘솔
+    db_host: str = Field(default="", max_length=253)  # 앱에 내려주는 DB 호스트
+
+
+class AddressesOut(Addresses):
+    default_s3_public_endpoint: str
+    default_rustfs_console_url: str
+    default_db_host: str
 
 
 class SettingsIn(BaseModel):

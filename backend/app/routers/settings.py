@@ -17,7 +17,9 @@ from ..config import get_settings
 from ..db import get_session
 from ..deps import current_actor
 from ..models import Bucket
-from ..schemas import SettingsIn, SettingsOut, SettingsSaved, SystemInfo
+import re
+
+from ..schemas import Addresses, AddressesOut, SettingsIn, SettingsOut, SettingsSaved, SystemInfo
 from ..services import app_settings, limits, progress, s3_admin, security
 
 router = APIRouter(prefix="/settings", tags=["settings"])
@@ -41,11 +43,54 @@ async def system_info():
     """시스템 정보와 보안 점검 (읽기 전용). 서비스가 멈춰도 화면이 같이 멈추지 않게 점검은 시간 제한 안에서."""
     s = get_settings()
     return SystemInfo(
-        version=s.app_version, public_host=s.public_host, pg_port=s.pg_port, mysql_port=s.mysql_port,
+        version=s.app_version, public_host=s.db_public_host, rustfs_console=s.rustfs_console,
+        pg_port=s.pg_port, mysql_port=s.mysql_port,
         s3_endpoint=s.s3_public_url, s3_region=s.s3_region, app_host_pattern=s.app_host_pattern,
         session_hours=s.session_hours, cookie_secure=s.cookie_secure,
         security=await limits.measure(security.checks(), "security checks"),
     )
+
+
+_URL = re.compile(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?$")
+_HOST = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+
+
+async def _addresses(session: AsyncSession) -> AddressesOut:
+    s = get_settings()
+    return AddressesOut(
+        s3_public_endpoint=await app_settings.saved(session, app_settings.S3_PUBLIC),
+        rustfs_console_url=await app_settings.saved(session, app_settings.RUSTFS_CONSOLE),
+        db_host=await app_settings.saved(session, app_settings.DB_HOST),
+        default_s3_public_endpoint=(s.s3_public_endpoint or f"http://{s.public_host}:9000").rstrip("/"),
+        default_rustfs_console_url=s.rustfs_console_url, default_db_host=s.public_host,
+    )
+
+
+@router.get("/addresses", response_model=AddressesOut)
+async def get_addresses(session: AsyncSession = Depends(get_session)):
+    return await _addresses(session)
+
+
+@router.put("/addresses", response_model=AddressesOut)
+async def save_addresses(body: Addresses, session: AsyncSession = Depends(get_session),
+                         actor: str = Depends(current_actor)):
+    """S3(fs-api)·RustFS 콘솔(fs)·DB 호스트 주소. 빈 값이면 .env 기본값. 저장하면 바로 적용 (이미 만든 앱 설정은 그대로)."""
+    vals = {app_settings.S3_PUBLIC: body.s3_public_endpoint.strip().rstrip("/"),
+            app_settings.RUSTFS_CONSOLE: body.rustfs_console_url.strip().rstrip("/"),
+            app_settings.DB_HOST: body.db_host.strip()}
+    for key in (app_settings.S3_PUBLIC, app_settings.RUSTFS_CONSOLE):
+        if vals[key] and not _URL.match(vals[key]):
+            raise HTTPException(422, "주소는 http:// 또는 https:// 로 시작하고 경로 없이 적어 주세요 (예: https://fs-api.example.com)")
+    if vals[app_settings.DB_HOST] and not _HOST.match(vals[app_settings.DB_HOST]):
+        raise HTTPException(422, "DB 호스트는 도메인이나 IP 만 적어 주세요 (예: db.example.com)")
+    old = (await _addresses(session)).model_dump(include=set(vals))
+    for key, v in vals.items():
+        await app_settings.set_value(session, key, v)
+    audit.add(session, actor, "settings.addresses", "addresses", old=old, new=vals)
+    await session.commit()
+    for key, v in vals.items():
+        app_settings.remember(key, v)
+    return await _addresses(session)
 
 
 @router.put("", response_model=SettingsSaved)
