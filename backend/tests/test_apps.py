@@ -316,3 +316,65 @@ def test_version_id_and_key_validated(client, fake_versions):
     assert client.get(f"{base}/download-url", params={"key": "a", "version_id": "a&b"}).status_code == 422
     assert client.post(f"{base}/undelete", json={"key": "docs/"}).status_code == 422
     assert client.get("/apps/shop/buckets/other-files/versions", params={"key": "a"}).status_code == 404
+
+
+def test_regenerate_credentials(client, fake_s3, monkeypatch):
+    """접속 정보 다시 만들기: 새 키 발급 → 소유자 비밀번호 변경 → 이전 키 회수 → 장부 교체"""
+    keys = iter([("AKOLD", "S1"), ("AKNEW", "S2"), ("AKX", "S3")])
+    monkeypatch.setattr(apps_router.s3_admin, "issue_bucket_key",
+                        lambda buckets, name, perm: (client.calls.append(("key.issue", tuple(buckets), name)) or next(keys)))
+    pw_set = []
+
+    async def set_pw(user, pw):
+        pw_set.append((user, pw))
+
+    monkeypatch.setattr(apps_router.pg_admin, "set_password", set_pw)
+    r = client.post("/apps", json={"name": "shop", "db_engine": "postgres", "buckets": [
+        {"suffix": "files", "access": "private"}, {"suffix": "public", "access": "public"}]})
+    old = r.json()["credentials"]["env"]
+
+    r = client.post("/apps/shop/credentials")
+    assert r.status_code == 200, r.text
+    env = r.json()["env"]
+    assert set(env) == set(old)  # 등록 직후와 같은 형식
+    assert env["S3_ACCESS_KEY_ID"] == "AKNEW" and env["S3_SECRET_ACCESS_KEY"] == "S2"
+    assert env["DATABASE_URL"] != old["DATABASE_URL"] and pw_set and pw_set[0][0] == "shop"
+    assert pw_set[0][1] in env["DATABASE_URL"]
+    assert ("key.revoke", "AKOLD") in client.calls
+    assert ("key.issue", ("shop-files", "shop-public"), "shop-app") in client.calls
+    assert [k["access_key_id"] for k in client.get("/apps/shop").json()["access_keys"]] == ["AKNEW"]
+    log = client.get("/audit").json()[0]
+    assert log["action"] == "app.credentials" and log["ok"] and log["detail"]["revoked"] == ["AKOLD"]
+    assert "S2" not in str(log) and pw_set[0][1] not in str(log)  # 시크릿·비밀번호는 감사 로그에 없음
+
+    # 비밀번호 변경 실패 → 새 키 회수, 이전 값 그대로
+    async def boom(user, pw):
+        raise RuntimeError("pg down")
+
+    monkeypatch.setattr(apps_router.pg_admin, "set_password", boom)
+    r = client.post("/apps/shop/credentials")
+    assert r.status_code == 500
+    assert ("key.revoke", "AKX") in client.calls and ("key.revoke", "AKNEW") not in client.calls
+    assert [k["access_key_id"] for k in client.get("/apps/shop").json()["access_keys"]] == ["AKNEW"]
+    assert client.post("/apps/nope/credentials").status_code == 404
+
+
+def test_regenerate_credentials_old_key_revoke_fails(client, fake_s3, monkeypatch):
+    """비밀번호가 바뀐 뒤 이전 키 회수가 실패해도 새 접속 정보는 돌려주고 알린다"""
+    keys = iter([("AKOLD", "S1"), ("AKNEW", "S2")])
+    monkeypatch.setattr(apps_router.s3_admin, "issue_bucket_key", lambda buckets, name, perm: next(keys))
+
+    def revoke(ak, missing_ok=False):
+        if ak == "AKOLD":
+            raise RuntimeError("rustfs down")
+
+    monkeypatch.setattr(apps_router.s3_admin, "revoke_key", revoke)
+    client.post("/apps", json={"name": "shop", "db_engine": None, "buckets": [{"suffix": "files", "access": "private"}]})
+    r = client.post("/apps/shop/credentials")
+    assert r.status_code == 200
+    assert r.json()["env"]["S3_ACCESS_KEY_ID"] == "AKNEW"
+    assert any("AKOLD" in n for n in r.json()["notes"])
+    assert sorted(k["access_key_id"] for k in client.get("/apps/shop").json()["access_keys"]) == ["AKNEW", "AKOLD"]
+    # 버킷·DB 가 없는 앱은 다시 만들 게 없다
+    client.post("/apps", json={"name": "empty", "db_engine": None, "buckets": []})
+    assert client.post("/apps/empty/credentials").status_code == 400

@@ -69,7 +69,9 @@ export interface AppCreate {
 /** 앱 삭제 결과. app_deleted=false 면 일부 리소스를 못 지워 앱이 남아 있다 (다시 삭제하면 남은 것만) */
 export interface AppDeleted { name: string; app_deleted: boolean; deleted: string[]; failed: string[] }
 
-export interface AppCreated { name: string; created: string[]; credentials: { env: Record<string, string>; notes: string[] } }
+export interface Credentials { env: Record<string, string>; notes: string[] }
+
+export interface AppCreated { name: string; created: string[]; credentials: Credentials }
 
 export interface AuditEntry { at: string; actor: string; action: string; target: string; ok: boolean; detail: Record<string, unknown> }
 

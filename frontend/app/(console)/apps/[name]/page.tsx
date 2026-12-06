@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import BucketsPanel from "@/components/BucketsPanel";
 import DbUsersPanel from "@/components/DbUsersPanel";
 import DeleteAppButton from "@/components/DeleteAppButton";
+import RegenerateCredentialsButton from "@/components/RegenerateCredentialsButton";
 import { IconChevron } from "@/components/Icons";
 import KeysPanel from "@/components/KeysPanel";
 import DatabasesPanel from "@/components/DatabasesPanel";
@@ -27,8 +28,11 @@ export default async function AppDetailPage({ params, searchParams }: {
   const { name } = await params;
   const { tab: rawTab } = await searchParams;
   let app: AppDetail;
+  let owner = false;
   try {
-    app = await api.app(name);
+    const [a, me] = await Promise.all([api.app(name), api.me()]);
+    app = a;
+    owner = me.role === "owner";
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) notFound();
     throw e;
@@ -50,7 +54,10 @@ export default async function AppDetailPage({ params, searchParams }: {
             </div>
             <p>{when(app.created_at)} 등록</p>
           </div>
-          <DeleteAppButton app={app} />
+          <div className="inline" style={{ gap: 8 }}>
+            {owner && <RegenerateCredentialsButton app={app} />}
+            <DeleteAppButton app={app} />
+          </div>
         </div>
       </div>
 

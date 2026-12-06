@@ -185,6 +185,7 @@ def test_roles(client):
     assert client.post("/users", json={"username": "x1", "password": "x1-password-123"}).status_code == 403
     assert client.put("/settings/addresses", json={}).status_code == 403
     assert client.put("/users/me/name", json={"name": "영희"}).status_code == 200
+    assert client.post("/apps/x/credentials").status_code == 403  # 접속 정보 다시 만들기는 최고관리자만
     assert client.get("/users").status_code == 200
     client.post("/auth/logout")
     login(client)

@@ -167,6 +167,32 @@ async def create_app(
         return await _create_app(session, actor, name, body, op)
 
 
+def _db_env(engine: str, user: str, pw: str, db: str) -> dict[str, str]:
+    """앱 소유자 계정의 접속 정보 (등록 직후·다시 만들기 같은 형식)"""
+    s = get_settings()
+    if engine == "postgres":
+        return {"DATABASE_URL": f"postgres://{user}:{pw}@{s.db_public_host}:{s.db_public_pg_port}/{db}"}
+    return {"DB_HOST": s.db_public_host, "DB_PORT": str(s.db_public_mysql_port), "DB_NAME": db,
+            "DB_USER": user, "DB_PASSWORD": pw}
+
+
+def _bucket_env(app_name: str, buckets: list[Bucket]) -> dict[str, str]:
+    """버킷 접속 정보 (키 제외). 같은 종류의 첫 버킷은 짧은 이름, 나머지는 S3_BUCKET_<용도>"""
+    s = get_settings()
+    env: dict[str, str] = {}
+    first = {"private": True, "public": True}
+    for b in buckets:
+        if b.access == "private" and first["private"]:
+            env["S3_BUCKET"], first["private"] = b.name, False
+        elif b.access == "public" and first["public"]:
+            env["S3_PUBLIC_BUCKET"], first["public"] = b.name, False
+            env["S3_PUBLIC_URL"] = s3_admin.public_url(b.name)
+        else:
+            suffix = b.name[len(app_name) + 1:] if b.name.startswith(f"{app_name}-") else b.name
+            env[f"S3_BUCKET_{suffix.upper().replace('-', '_')}"] = b.name
+    return env | {"S3_ENDPOINT": s.s3_public_url, "S3_REGION": s.s3_region}
+
+
 async def _app_saved(name: str, s: AsyncSession) -> bool:
     return await s.scalar(select(App.id).where(App.name == name)) is not None
 
@@ -193,15 +219,14 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
                 async with op.step(f"데이터베이스 {db} 만들기"):
                     await pg_admin.create_app_db(db, user, pw)
                 undo.append((f"postgres database {db} + role {user}", lambda: pg_admin.drop_app_db(db, user)))
-                env["DATABASE_URL"] = f"postgres://{user}:{pw}@{s.db_public_host}:{s.db_public_pg_port}/{db}"
+                env |= _db_env("postgres", user, pw, db)
                 owner = DbUser(username=user, host_pattern=None, role="owner")
             else:
                 async with op.step(f"데이터베이스 {db} 만들기"):
                     await mysql_admin.create_app_db(db, user, pw, s.app_host_pattern)
                 undo.append((f"mysql database {db} + user {user}",
                              lambda: mysql_admin.drop_app_db(db, user, s.app_host_pattern)))
-                env |= {"DB_HOST": s.db_public_host, "DB_PORT": str(s.db_public_mysql_port), "DB_NAME": db,
-                        "DB_USER": user, "DB_PASSWORD": pw}
+                env |= _db_env("mysql", user, pw, db)
                 owner = DbUser(username=user, host_pattern=s.app_host_pattern, role="owner")
             database = Database(name=db)
             app.databases.append(database)
@@ -209,7 +234,6 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
             owner.grants.append(DbGrant(database=database, role="owner"))
             created.append(f"{body.db_engine} database {db} + user {user}")
 
-        first = {"private": True, "public": True}
         for spec in body.buckets:
             bucket = naming.bucket_name(name, spec.suffix)
             async with op.step(f"버킷 {bucket} 만들기"):
@@ -220,16 +244,8 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
                     await run_in_threadpool(s3_admin.set_public_read, bucket, True)
             app.buckets.append(Bucket(name=bucket, access=spec.access, versioning=spec.versioning))
             created.append(f"bucket {bucket} ({'공개 읽기' if spec.access == 'public' else '비공개'})")
-            # 같은 종류의 첫 버킷은 짧은 이름, 나머지는 S3_BUCKET_<용도>
-            if spec.access == "private" and first["private"]:
-                env["S3_BUCKET"], first["private"] = bucket, False
-            elif spec.access == "public" and first["public"]:
-                env["S3_PUBLIC_BUCKET"], first["public"] = bucket, False
-                env["S3_PUBLIC_URL"] = s3_admin.public_url(bucket)
-            else:
-                env[f"S3_BUCKET_{spec.suffix.upper().replace('-', '_')}"] = bucket
         if body.buckets:
-            env = env | {"S3_ENDPOINT": s.s3_public_url, "S3_REGION": s.s3_region}
+            env |= _bucket_env(name, app.buckets)
             if body.issue_bucket_key:
                 buckets = [b.name for b in app.buckets]
                 async with op.step("앱 전용 액세스 키 발급"):
@@ -278,6 +294,106 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
         raise HTTPException(status, _failure_detail(msg, rolled_back, leftover)) from e
 
     return AppCreated(name=name, created=created, credentials=Credentials(env=env, notes=notes))
+
+
+@router.post("/{name}/credentials", response_model=Credentials)
+async def regenerate_credentials(
+    name: str, request: Request, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor),
+):
+    """등록 직후의 접속 정보를 다시 만든다 (최고관리자만, deps.enforce_role).
+    소유자 계정 비밀번호를 바꾸고 앱 전용 키(<앱>-app)를 새로 발급한 뒤 이전 키를 회수한다 → 이전 값으로는 접속할 수 없다.
+    순서: 새 키 발급 → 비밀번호 변경 (여기까지 실패하면 새 키를 회수하고 아무것도 안 바뀜) → 이전 키 회수 → 장부.
+    비밀번호가 바뀐 뒤의 실패(이전 키 회수·장부)는 새 접속 정보를 잃지 않게 응답에 담고 notes 로 알린다."""
+    op = progress.begin(request)
+    async with locks.provisioning(session):
+        app = await session.scalar(
+            select(App).where(App.name == name).options(
+                selectinload(App.db_users), selectinload(App.access_keys),
+                selectinload(App.buckets), selectinload(App.databases))
+        )
+        if not app:
+            raise HTTPException(404, "app not found")
+        # commit·rollback 뒤엔 ORM 속성을 못 읽는다 → 쓸 값은 먼저 꺼내 둔다
+        app_name, app_id, engine = app.name, app.id, app.db_engine
+        owner = next((u for u in app.db_users if u.role == "owner"), None)
+        owner_user, owner_host = (owner.username, owner.host_pattern) if owner else (None, None)
+        dbs = [d.name for d in app.databases]
+        primary = naming.db_name(app_name) if engine else None
+        db = primary if primary in dbs else (dbs[0] if dbs else None)
+        buckets = [b.name for b in app.buckets]
+        bucket_env = _bucket_env(app_name, app.buckets) if buckets else {}
+        key_name = f"{app_name}-app"
+        old_keys = {k.access_key_id: k for k in app.access_keys if k.name == key_name}
+        with_db = bool(engine and owner_user and db)
+        if not with_db and not buckets:
+            raise HTTPException(400, "다시 만들 접속 정보가 없어요 (데이터베이스·버킷이 없어요)")
+
+        env: dict[str, str] = {}
+        notes: list[str] = []
+        new_key: str | None = None
+        try:
+            if buckets:
+                async with op.step("새 앱 전용 액세스 키 발급"):
+                    new_key, secret = await run_in_threadpool(s3_admin.issue_bucket_key, buckets, key_name, "rw")
+            if with_db:
+                pw = naming.new_password()
+                async with op.step(f"{owner_user} 비밀번호 바꾸기"):
+                    if engine == "postgres":
+                        await pg_admin.set_password(owner_user, pw)
+                    else:
+                        await mysql_admin.set_password(owner_user, owner_host, pw)
+                env |= _db_env(engine, owner_user, pw, db)
+        except Exception as e:
+            if new_key:
+                try:
+                    async with op.step(f"되돌리기: 새 키 {new_key} 회수"):
+                        await run_in_threadpool(s3_admin.revoke_key, new_key, True)
+                except Exception:  # noqa: BLE001
+                    log.exception("credentials undo failed: %s", new_key)
+            await session.rollback()
+            await audit.record(session, actor, "app.credentials", app_name, ok=False, error=str(e), steps=op.summary())
+            raise HTTPException(500, "접속 정보를 다시 만들지 못했어요. 이전 값은 그대로예요 (원인은 감사 로그에 있어요)") from e
+        if new_key:
+            env |= bucket_env | {"S3_ACCESS_KEY_ID": new_key, "S3_SECRET_ACCESS_KEY": secret}
+
+        revoked: list[str] = []
+        failed: list[str] = []
+        for kid in old_keys:
+            try:
+                async with op.step(f"이전 키 {kid} 회수"):
+                    await run_in_threadpool(s3_admin.revoke_key, kid, True)
+                revoked.append(kid)
+            except Exception:  # noqa: BLE001
+                log.exception("credentials: old key revoke failed: %s", kid)
+                failed.append(kid)
+        if failed:
+            notes.append(f"이전 키 {', '.join(failed)} 을(를) 회수하지 못해 아직 쓸 수 있어요. 액세스 키 탭에서 회수하세요")
+
+        detail = {"user": owner_user if with_db else None, "new_key": new_key, "revoked": revoked, "failed": failed}
+        try:
+            for kid in revoked:
+                await session.delete(old_keys[kid])
+            if new_key:
+                session.add(AccessKey(app_id=app_id, access_key_id=new_key, name=key_name, permission="rw"))
+            audit.add(session, actor, "app.credentials", app_name, **detail, steps=op.summary())
+            async with op.step("장부에 저장 (commit)"):
+                saved = (lambda c: _key_saved(new_key, c)) if new_key else (lambda c: _true())
+                await ledger.commit_verified(session, saved, f"credentials {app_name}")
+        except Exception as e:  # 바뀐 비밀번호·새 키는 되돌릴 수 없다 → 응답은 그대로 주고 알린다
+            log.exception("credentials ledger failed: %s", app_name)
+            await session.rollback()
+            await audit.record(session, actor, "app.credentials", app_name, ok=False, error=str(e),
+                               ledger_failed=True, **detail, steps=op.summary())
+            notes.append("접속 정보는 바뀌었지만 장부 저장에 실패해 액세스 키 목록이 실제와 다를 수 있어요")
+    return Credentials(env=env, notes=notes)
+
+
+async def _key_saved(key_id: str, s: AsyncSession) -> bool:
+    return await s.scalar(select(AccessKey.id).where(AccessKey.access_key_id == key_id)) is not None
+
+
+async def _true() -> bool:
+    return True
 
 
 @router.delete("/{name}", response_model=AppDeleted)

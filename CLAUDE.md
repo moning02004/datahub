@@ -171,13 +171,16 @@ docker compose pull && docker compose up -d
 
 - 로그인: 7:3 분할 로그인 화면, HttpOnly 세션 쿠키(12시간), 5분에 5회 실패 시 잠금, 로그아웃. 감사 로그 `auth.login`
 - 콘솔 계정 (설정 > 계정, 표: 계정·이름·최근 로그인·역할 드롭다운·⋮ 비밀번호 변경/이름 변경/삭제): 역할 owner(최고관리자: 계정·설정까지)·admin(중간관리자: 리소스)·viewer(보기 전용).
-  `main._protected = Depends(enforce_role)`: viewer 는 모든 변경 403, admin 은 /users·/settings 변경 403 (/users/me/* 는 자기 것이라 허용). 마지막 owner 는 역할 낮추기·삭제 불가. 복구(ADMIN_PASSWORD_RESET)는 owner 로 되돌린다.
+  `main._protected = Depends(enforce_role)`: viewer 는 모든 변경 403, admin 은 /users·/settings 변경과 `POST /apps/{name}/credentials` 403 (/users/me/* 는 자기 것이라 허용). 마지막 owner 는 역할 낮추기·삭제 불가. 복구(ADMIN_PASSWORD_RESET)는 owner 로 되돌린다.
   추가(아이디 규칙, 'me' 금지, 비밀번호 12자+), 삭제(나 제외), 내 비밀번호(현재 비밀번호 확인, 다른 세션 끊김·지금 세션은 새 쿠키), 다른 계정 비밀번호 재설정(owner, 그 계정 세션 끊김). 상단 오른쪽은 이름(없으면 아이디). 감사 로그 `user.create`·`user.delete`·`user.password`·`user.role`·`user.name`.
   화면은 역할에 따라 버튼을 숨기지 않는다(계정 카드만 예외) → viewer 가 누르면 403 안내
   첫 로그인 때 계정이 없으면 `.env` 값으로 첫 계정 생성 → 그 뒤 `ADMIN_PASSWORD` 는 안 쓰임. 잊으면 `ADMIN_PASSWORD_RESET=true` 로 배포(보안 점검이 끄라고 경고)
 - 주소 (설정 > 주소): S3 API(fs-api, `S3_PUBLIC_ENDPOINT` 대신)·RustFS 콘솔(fs, 버킷 목록에 링크)·DB 호스트(`PUBLIC_HOST` 대신)·DB 포트(Postgres·MySQL, TCP 프록시로 다른 포트를 열었을 때). 빈 칸 = .env. 저장 즉시 새 접속 정보·서명 URL·공개 URL 에 적용, 이미 만든 앱 설정은 그대로. 감사 로그 `settings.addresses`
 - 개요: DB/버킷/볼륨/백업 합계, 앱 목록, 서비스 상태, 최근 활동 (디스크 막대는 설정 화면, 개요는 80% 이상일 때 경고만)
 - 앱 등록: 이름 검증, Postgres/MySQL DB+소유자 계정, 비공개/공개 버킷, 앱 전용 액세스 키, 실패 시 롤백, 접속 정보 1회 표시. 만드는 과정은 모달(`OpSteps compact`: 큰 단계 + 진행 중…/완료/실패) → "접속 정보 보기"
+- 접속 정보 다시 만들기 (앱 상세 머리, **최고관리자만** — 버튼도 owner 에게만 보임, `POST /apps/{name}/credentials`, `RegenerateCredentialsButton`): 등록 직후와 같은 형식의 접속 정보를 새로 만든다.
+  순서: 새 앱 키(`<앱>-app`) 발급 → 소유자 계정 비밀번호 변경(여기까지 실패하면 새 키 회수, 이전 값 그대로) → 이전 `<앱>-app` 키 회수 → 장부 교체. 이전 비밀번호·키는 바로 끊긴다.
+  비밀번호가 바뀐 뒤의 실패(이전 키 회수·장부)는 새 접속 정보를 응답에 담고 notes 로 알린다. 다른 계정·직접 발급한 키는 그대로. 감사 로그 `app.credentials`. RustFS 1.0.7 에서 같은 이름 키 동시 발급·이전 키 InvalidAccessKeyId 확인
 - Alembic: 기동 시 `alembic upgrade head`. 0001 은 없는 테이블만 만들어서 Alembic 도입 전 DB 도 그대로 올라간다 (실제 PG 콘솔 DB로 확인)
 - 앱 상세 (탭): 개요(사용량·리소스) / 데이터베이스(DB 목록 + 계정) / 버킷 / 액세스 키
 - 데이터베이스: 앱당 여러 개. **엔진은 앱을 만들 때 정한 것 하나** (DB 추가 때 고르지 않음). 소유자 계정이 모든 앱 DB 소유.
@@ -218,7 +221,7 @@ docker compose pull && docker compose up -d
 - 진행 단계 표시: 앱 등록·DB 추가·버킷 추가·계정 추가/권한 변경/비밀번호 재발급/삭제·키 발급/회수 화면에 단계별 진행·걸린 시간(3초+ 강조, 세부 단계 들여쓰기 `depth`, 화면 새로 고침 포함), 감사 로그 `detail.steps`.
   장부를 바꾸는 계정·키 작업(권한 변경·계정 삭제·키 회수 포함)도 `locks.provisioning` + `ledger.commit_verified`
 - 메타DB 연결만 `synchronous_commit=off` (`db._engine_kwargs`): 장부 COMMIT 이 fsync 를 기다리지 않음. 앱 DB 는 그대로
-- 테스트 197개 (실제 PG 통합 7개는 `TEST_PG_HOST` 있을 때만, 마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙·예약어, 등록/롤백·남은 리소스, 동시 등록, 시간 제한, SCRAM, 감사 로그 트랜잭션, 권한 최소화, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
+- 테스트 199개 (실제 PG 통합 7개는 `TEST_PG_HOST` 있을 때만, 마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙·예약어, 등록/롤백·남은 리소스, 동시 등록, 시간 제한, SCRAM, 감사 로그 트랜잭션, 권한 최소화, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
 - CTO 리뷰 2차(검증) 수정: commit 실패 시 정리 누락(N1), 재발급 후 비밀번호 소실(N2), 메타DB 시간 제한·503(N3), 버킷 측정 마감(N4), 관리자 접속 api 고정 IP(N5), MySQL 정리 시간 제한(N6), CONSOLE_DB_USER 충돌 기동 거부(N7)
 - CTO 리뷰 1차 수정 (`fix/review-round1`): 외부 서비스 멈춤 시 무기한 대기, 동시 등록 버킷 삭제, PG 로그 평문 비밀번호, 부분 생성 잔존·예약 이름, 감사 로그 실패 시 자격증명 소실·500 내부 예외 노출, 메타DB 슈퍼유저·`/srv` 전체 마운트·관리자 계정 내부망 노출
 
