@@ -60,8 +60,10 @@ def uri(secret: str, username: str) -> str:
 
 
 def qr_svg(text: str) -> str:
-    """인증 앱으로 찍을 QR (SVG 문자열). 다크 테마에서도 카메라가 읽게 흰 바탕에 검은 점으로 고정"""
-    return segno.make(text, error="m").svg_inline(scale=4, border=3, dark="#000", light="#fff")
+    """인증 앱으로 찍을 QR (SVG 문자열). 다크 테마에서도 카메라가 읽게 흰 바탕에 검은 점으로 고정.
+    omitsize: 고정 width/height 대신 viewBox → 화면의 상자 크기에 맞춰 줄어든다
+    (고정 크기면 URI 길이에 따라 220px 이 넘어 상자 밖이 잘린다 — 실제로 겪음)"""
+    return segno.make(text, error="m").svg_inline(scale=4, border=3, dark="#000", light="#fff", omitsize=True)
 
 
 def _norm(code: str) -> str:

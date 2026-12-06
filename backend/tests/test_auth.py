@@ -226,7 +226,8 @@ def test_totp_codes():
     rest = totp.use_recovery_code(stored, codes[0].upper())
     assert rest and totp.recovery_left(rest) == 9
     assert totp.use_recovery_code(rest, codes[0]) is None  # 한 번만
-    assert "<svg" in totp.qr_svg(totp.uri(s, "admin"))
+    svg = totp.qr_svg(totp.uri(s, "a-long-username.for-qr"))
+    assert svg.startswith("<svg viewBox=") and "width=" not in svg.split(">")[0]  # 상자에 맞춰 줄어들게 (잘림 방지)
 
 
 def test_two_factor_login(client):
