@@ -3,8 +3,8 @@
   --bg: #F6F7F9; --panel: #FFFFFF; --sunken: #F9FAFB; --hover: #F3F4F6;
   --line: #E7E9EE; --line2: #D5D9E0; --dim: #C4CAD4;
   --text: #0F172A; --text2: #344054; --muted: #667085; --muted2: #98A2B3;
-  --accent: #7B61E6; --accent-h: #6A4FD6; --accent-on: #FFFFFF; --accent-ink: #5E45C9; --accent-ink-h: #4D36B0;
-  --accent-soft: #F3F0FF; --accent-line: #DAD1FB;
+  --accent: #8C7AE6; --accent-h: #7C69DC; --accent-on: #FFFFFF; --accent-ink: #6651C8; --accent-ink-h: #533FB0;
+  --accent-soft: #F4F2FE; --accent-line: #DFD8FA;
   --c-bucket: #0284C7; --c-db: #D97706; --c-vol: #0D9488; --c-backup: #DB2777;
   --ok: #067647; --ok-line: #ABEFC6; --ok-bg: #ECFDF3;
   --danger: #B42318; --danger-solid: #DC2626; --danger-line: #FECDCA; --danger-bg: #FEF3F2;
@@ -21,8 +21,8 @@
   --bg: #0A0C10; --panel: #11141A; --sunken: #0D1015; --hover: #181C24;
   --line: #222732; --line2: #2E3442; --dim: #3B4253;
   --text: #EEF0F4; --text2: #C9CED8; --muted: #8C95A6; --muted2: #5F6879;
-  --accent: #8770F0; --accent-h: #9883F4; --accent-on: #FFFFFF; --accent-ink: #C3B6FF; --accent-ink-h: #DCD3FF;
-  --accent-soft: #221C3F; --accent-line: #463C85;
+  --accent: #9A8AF0; --accent-h: #AB9DF4; --accent-on: #FFFFFF; --accent-ink: #CDC3FF; --accent-ink-h: #E1DAFF;
+  --accent-soft: #24203F; --accent-line: #4A4285;
   --c-bucket: #38BDF8; --c-db: #FBBF24; --c-vol: #2DD4BF; --c-backup: #F472B6;
   --ok: #47CD89; --ok-line: #1B4D33; --ok-bg: #0D2318;
   --danger: #F97066; --danger-solid: #DC2626; --danger-line: #5B2522; --danger-bg: #1F0F0E;
@@ -38,8 +38,8 @@
     --bg: #0A0C10; --panel: #11141A; --sunken: #0D1015; --hover: #181C24;
     --line: #222732; --line2: #2E3442; --dim: #3B4253;
     --text: #EEF0F4; --text2: #C9CED8; --muted: #8C95A6; --muted2: #5F6879;
-    --accent: #8770F0; --accent-h: #9883F4; --accent-on: #FFFFFF; --accent-ink: #C3B6FF; --accent-ink-h: #DCD3FF;
-    --accent-soft: #221C3F; --accent-line: #463C85;
+    --accent: #9A8AF0; --accent-h: #AB9DF4; --accent-on: #FFFFFF; --accent-ink: #CDC3FF; --accent-ink-h: #E1DAFF;
+    --accent-soft: #24203F; --accent-line: #4A4285;
     --c-bucket: #38BDF8; --c-db: #FBBF24; --c-vol: #2DD4BF; --c-backup: #F472B6;
     --ok: #47CD89; --ok-line: #1B4D33; --ok-bg: #0D2318;
     --danger: #F97066; --danger-solid: #DC2626; --danger-line: #5B2522; --danger-bg: #1F0F0E;
@@ -122,6 +122,8 @@ h3 { margin: 0; font-size: 14px; font-weight: 650; }
   font: inherit; background: var(--panel); color: var(--text); box-shadow: var(--shadow-sm); transition: border-color .12s, box-shadow .12s;
 }
 .input:focus, input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+select.select-sm { height: 32px; width: auto; min-width: 120px; padding: 0 8px; font-size: 13px; }
+select:disabled { opacity: .6; cursor: not-allowed; }
 input[type=checkbox], input[type=radio] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; flex-shrink: 0; }
 .prefix-input { display: flex; align-items: stretch; }
 .prefix-input > span { display: flex; align-items: center; padding: 0 10px; border: 1px solid var(--line2); border-right: 0; border-radius: var(--radius-sm) 0 0 var(--radius-sm); background: var(--sunken); color: var(--muted); font-family: var(--font-mono); font-size: 13px; }
@@ -231,7 +233,7 @@ dialog.dialog::backdrop { background: rgba(15, 23, 42, .45); backdrop-filter: bl
 .login-hero { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; padding: 40px 56px; color: #fff;
   background: radial-gradient(1200px 600px at 10% 110%, color-mix(in srgb, var(--c-bucket) 70%, transparent), transparent 60%),
               radial-gradient(900px 500px at 90% -10%, color-mix(in srgb, var(--accent) 70%, transparent), transparent 60%),
-              linear-gradient(135deg, #221A49, #392A7A 45%, #5440AE); }
+              linear-gradient(135deg, #25204A, #3F357E 45%, #6656B8); }
 .login-hero::after { content: ""; position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,.05) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.05) 1px, transparent 1px); background-size: 40px 40px; mask-image: linear-gradient(to bottom, transparent, #000 30%, #000 70%, transparent); pointer-events: none; }
 .login-hero > * { position: relative; z-index: 1; }
 .login-copy { max-width: 560px; }

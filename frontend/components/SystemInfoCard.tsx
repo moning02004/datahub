@@ -1,10 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { SystemInfo } from "@/lib/types";
+import { bytes, measured, sumOrNull } from "@/lib/format";
+import type { BucketListItem, DatabaseItem, SystemInfo } from "@/lib/types";
 
 /** 설정 화면: 보안 점검 + 시스템 정보 (읽기 전용 — 바꾸려면 .env 수정 후 재배포) */
-export default function SystemInfoCard({ info }: { info: SystemInfo }) {
+export default function SystemInfoCard({ info, outside }: {
+  info: SystemInfo; outside: { dbs: DatabaseItem[] | null; buckets: BucketListItem[] | null };
+}) {
   // HTTPS 로 접속 중인데 COOKIE_SECURE=false 면 세션 쿠키가 평문 연결에도 실린다 (브라우저에서만 알 수 있음)
   const [https, setHttps] = useState(false);
   useEffect(() => { setHttps(window.location.protocol === "https:"); }, []);
@@ -18,6 +21,12 @@ export default function SystemInfoCard({ info }: { info: SystemInfo }) {
     ["MySQL 앱 계정 허용 대역", info.app_host_pattern],
     ["S3 주소", info.s3_endpoint, `리전 ${info.s3_region}`],
     ["RustFS 콘솔", info.rustfs_console || "—"],
+    ["콘솔 밖 DB", outside.dbs === null ? "확인 불가" : outside.dbs.length === 0 ? "없음"
+      : `${outside.dbs.length}개 · ${bytes(outside.dbs.reduce((a, d) => a + d.bytes, 0))}`,
+      outside.dbs?.length ? outside.dbs.map((d) => d.name).join(", ") : undefined],
+    ["콘솔 밖 버킷", outside.buckets === null ? "확인 불가" : outside.buckets.length === 0 ? "없음"
+      : `${outside.buckets.length}개 · ${measured(sumOrNull(...outside.buckets.map((b) => b.bytes)))}`,
+      outside.buckets?.length ? outside.buckets.map((b) => b.name).join(", ") : undefined],
     ["로그인 유지", `${info.session_hours}시간`],
     ["보안 쿠키 (COOKIE_SECURE)", info.cookie_secure ? "켜짐 (HTTPS 전용)" : "꺼짐"],
   ];
@@ -50,7 +59,7 @@ export default function SystemInfoCard({ info }: { info: SystemInfo }) {
                 <tr key={k}>
                   <td className="muted" style={{ width: 220 }}>{k}</td>
                   <td>
-                    <span className={k.startsWith("로그인") || k.startsWith("보안") ? "" : "mono"}>{v}</span>
+                    <span className={k.startsWith("로그인") || k.startsWith("보안") || k.startsWith("콘솔 밖") ? "" : "mono"}>{v}</span>
                     {hint && <span className="hint" style={{ marginLeft: 10 }}>{hint}</span>}
                   </td>
                 </tr>

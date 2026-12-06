@@ -136,5 +136,8 @@ class ConsoleUser(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(32), unique=True)
     password_hash: Mapped[str] = mapped_column(String(255))
+    name: Mapped[str | None] = mapped_column(String(64))  # 화면에 보이는 이름 (없으면 아이디)
+    role: Mapped[str] = mapped_column(String(16), server_default="owner")  # owner(최고관리자) | admin(중간관리자) | viewer
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     password_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -327,8 +327,14 @@ class SystemInfo(BaseModel):
     security: list[str] | None  # 보안 점검에서 고칠 것 (None = 시간 안에 점검하지 못함)
 
 
+ConsoleRole = Literal["owner", "admin", "viewer"]  # 최고관리자 | 중간관리자 | 보기 전용
+
+
 class ConsoleUserOut(BaseModel):
     username: str
+    name: str | None
+    role: ConsoleRole
+    last_login_at: datetime | None
     created_at: datetime
     password_changed_at: datetime
     me: bool  # 지금 로그인한 계정
@@ -336,7 +342,21 @@ class ConsoleUserOut(BaseModel):
 
 class ConsoleUserCreate(BaseModel):
     username: str = Field(max_length=32)
+    name: str = Field(default="", max_length=64)
     password: str = Field(max_length=128)
+    role: ConsoleRole = "admin"
+
+
+class RoleChange(BaseModel):
+    role: ConsoleRole
+
+
+class NameChange(BaseModel):
+    name: str = Field(max_length=64)
+
+
+class PasswordReset(BaseModel):
+    new: str = Field(max_length=128)
 
 
 class PasswordChange(BaseModel):
@@ -349,12 +369,16 @@ class Addresses(BaseModel):
     s3_public_endpoint: str = Field(default="", max_length=255)  # fs-api: 앱·서명 URL·공개 URL 의 S3 주소
     rustfs_console_url: str = Field(default="", max_length=255)  # fs: RustFS 웹 콘솔
     db_host: str = Field(default="", max_length=253)  # 앱에 내려주는 DB 호스트
+    db_port_postgres: str = Field(default="", max_length=5)  # 앱에 내려주는 포트 (빈 값 = PG_PORT)
+    db_port_mysql: str = Field(default="", max_length=5)
 
 
 class AddressesOut(Addresses):
     default_s3_public_endpoint: str
     default_rustfs_console_url: str
     default_db_host: str
+    default_db_port_postgres: str
+    default_db_port_mysql: str
 
 
 class SettingsIn(BaseModel):

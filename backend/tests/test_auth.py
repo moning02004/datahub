@@ -72,7 +72,7 @@ def test_login_flow_creates_first_account_from_env(client):
     assert r.status_code == 200
     cookie = r.headers["set-cookie"]
     assert "console_session=" in cookie and "HttpOnly" in cookie and "samesite=lax" in cookie.lower()
-    assert client.get("/auth/me").json() == {"username": "admin"}
+    assert client.get("/auth/me").json() == {"username": "admin", "name": None, "role": "owner"}
     users = client.get("/users").json()
     assert [u["username"] for u in users] == ["admin"] and users[0]["me"] is True
     assert client.post("/auth/logout").status_code == 204
@@ -131,8 +131,8 @@ def test_add_and_delete_users(client):
     login(client)
     assert client.post("/users", json={"username": "Bad Name", "password": "x" * 12}).status_code == 422
     assert client.post("/users", json={"username": "kim", "password": "short"}).status_code == 422
-    r = client.post("/users", json={"username": "kim", "password": "kim-password-12"})
-    assert r.status_code == 201 and r.json()["me"] is False
+    r = client.post("/users", json={"username": "kim", "password": "kim-password-12", "role": "owner", "name": "김철수"})
+    assert r.status_code == 201 and r.json()["me"] is False and r.json()["name"] == "김철수"
     assert client.post("/users", json={"username": "kim", "password": "kim-password-12"}).status_code == 409
     assert client.delete("/users/admin").status_code == 409  # 지금 로그인한 계정
     # kim 으로 로그인해서 admin 을 지우면 admin 세션은 끊긴다
@@ -162,3 +162,45 @@ def test_mutations_require_console_header(client):
         assert r.status_code == 403 and "X-Console-Request" in r.json()["detail"]
         assert bare.post("/apps/x/restore", content=b"SELECT 1", headers={"content-type": "text/plain"}).status_code == 403
         assert bare.get("/health").status_code == 200  # 조회는 그대로
+
+
+def test_roles(client):
+    login(client)
+    me = client.get("/auth/me").json()
+    assert me["role"] == "owner"  # 첫 계정은 최고관리자
+    assert client.get("/users").json()[0]["last_login_at"]
+    client.post("/users", json={"username": "lee", "password": "lee-password-12", "role": "admin"})
+    client.post("/users", json={"username": "park", "password": "park-password-12", "role": "viewer"})
+    # 마지막 최고관리자는 역할을 낮추거나 지울 수 없다
+    assert client.put("/users/admin/role", json={"role": "admin"}).status_code == 409
+    assert client.put("/users/lee/role", json={"role": "superman"}).status_code == 422
+    assert client.put("/users/lee/name", json={"name": "이영희"}).json()["name"] == "이영희"
+    assert client.put("/users/me/name", json={"name": "관리자"}).json()["name"] == "관리자"
+    assert client.get("/auth/me").json()["name"] == "관리자"
+    # 다른 계정 비밀번호 재설정 → 그 계정 세션 끊김
+    client.post("/auth/logout")
+    login(client, "lee", "lee-password-12")
+    lee_cookie = client.cookies.get("console_session")
+    # 중간관리자: 리소스는 바꿀 수 있지만 계정·설정은 못 바꾼다 (자기 것은 가능)
+    assert client.post("/users", json={"username": "x1", "password": "x1-password-123"}).status_code == 403
+    assert client.put("/settings/addresses", json={}).status_code == 403
+    assert client.put("/users/me/name", json={"name": "영희"}).status_code == 200
+    assert client.get("/users").status_code == 200
+    client.post("/auth/logout")
+    login(client)
+    assert client.put("/users/lee/password", json={"new": "lee-new-password-1"}).status_code == 204
+    assert client.put("/users/admin/password", json={"new": "admin-new-password"}).status_code == 409
+    other = TestClient(app, headers={"X-Console-Request": "1"})
+    other.cookies.set("console_session", lee_cookie)
+    assert other.get("/auth/me").status_code == 401
+    # 보기 전용: 모든 변경 거부, 조회는 가능
+    client.post("/auth/logout")
+    login(client, "park", "park-password-12")
+    assert client.get("/users").status_code == 200
+    assert client.post("/apps", json={"name": "zz"}).status_code == 403
+    assert client.put("/users/me/name", json={"name": "박"}).status_code == 403
+    # 역할 승격 후 마지막 owner 제한 풀림
+    client.post("/auth/logout")
+    login(client)
+    assert client.put("/users/lee/role", json={"role": "owner"}).json()["role"] == "owner"
+    assert client.put("/users/admin/role", json={"role": "viewer"}).status_code == 200

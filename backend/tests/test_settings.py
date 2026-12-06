@@ -114,7 +114,8 @@ def test_addresses_apply_immediately(client, fake_s3, monkeypatch):  # noqa: F81
     assert client.put("/settings/addresses", json={"s3_public_endpoint": "fs-api.example.com"}).status_code == 422
     assert client.put("/settings/addresses", json={"db_host": "bad host!"}).status_code == 422
     r = client.put("/settings/addresses", json={"s3_public_endpoint": "https://fs-api.example.com/",
-                                                "rustfs_console_url": "https://fs.example.com", "db_host": "db.example.com"})
+                                                "rustfs_console_url": "https://fs.example.com", "db_host": "db.example.com",
+                                                "db_port_postgres": "15432"})
     assert r.status_code == 200 and r.json()["s3_public_endpoint"] == "https://fs-api.example.com"
     # 바로 적용: 새 앱 접속 정보·시스템 정보
     monkeypatch.setattr(apps_router.s3_admin, "create_bucket", lambda b, v=False, d=0: None)
@@ -125,7 +126,8 @@ def test_addresses_apply_immediately(client, fake_s3, monkeypatch):  # noqa: F81
     monkeypatch.setattr(apps_router.pg_admin, "create_app_db", create_pg)
     env = client.post("/apps", json={"name": "web", "db_engine": "postgres"}).json()["credentials"]["env"]
     assert env["S3_ENDPOINT"] == "https://fs-api.example.com"
-    assert "@db.example.com:" in env["DATABASE_URL"]
+    assert "@db.example.com:15432/" in env["DATABASE_URL"]
+    assert client.put("/settings/addresses", json={"db_port_mysql": "70000"}).status_code == 422
     info = client.get("/settings/system").json()
     assert info["public_host"] == "db.example.com" and info["rustfs_console"] == "https://fs.example.com"
     # 빈 값 = .env 기본값으로

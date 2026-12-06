@@ -8,7 +8,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
   const me = await api.me();
   return (
     <>
-      <TopBar user={me.username} />
+      <TopBar user={me.name || me.username} />
       {children}
     </>
   );

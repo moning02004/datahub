@@ -22,7 +22,9 @@ MAX_VERSION_DAYS = 3650
 S3_PUBLIC = "s3_public_endpoint"  # 앱·서명 URL·공개 URL 에 쓰는 S3 API 주소 (예: https://fs-api.example.com)
 RUSTFS_CONSOLE = "rustfs_console_url"  # RustFS 웹 콘솔 주소 (예: https://fs.example.com) — 화면에 링크로
 DB_HOST = "db_host"  # 앱에 내려주는 DB 호스트 (예: db.example.com 또는 192.168.0.10)
-ADDRESS_KEYS = (S3_PUBLIC, RUSTFS_CONSOLE, DB_HOST)
+DB_PORT_PG = "db_port_postgres"  # 앱에 내려주는 포트 (TCP 프록시로 다른 포트를 열었을 때, 예: 15432)
+DB_PORT_MYSQL = "db_port_mysql"
+ADDRESS_KEYS = (S3_PUBLIC, RUSTFS_CONSOLE, DB_HOST, DB_PORT_PG, DB_PORT_MYSQL)
 TTL = 30.0
 
 log = logging.getLogger(__name__)

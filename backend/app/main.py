@@ -9,7 +9,7 @@ from sqlalchemy.engine import make_url
 
 from .config import get_settings
 from .db import init_db
-from .deps import current_actor
+from .deps import current_actor, enforce_role  # noqa: F401 — current_actor: 테스트가 바꿔 끼운다
 from .services import mysql_admin, pg_admin, security
 from .routers import apps, audit, auth, buckets, catalog, db_users, health, keys, ops, overview, restore, settings, users
 
@@ -134,7 +134,7 @@ async def meta_db_unavailable(request: Request, e: Exception):
 # 로그인 없이: health, auth. 나머지는 전부 로그인 필요
 app.include_router(health.router)
 app.include_router(auth.router)
-_protected = [Depends(current_actor)]
+_protected = [Depends(enforce_role)]  # 로그인(current_actor) + 역할별 변경 제한
 for r in (overview.router, apps.router, buckets.router, db_users.router, keys.router, catalog.router,
           audit.router, restore.router, ops.router, settings.router, users.router):
     app.include_router(r, dependencies=_protected)

@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import audit
@@ -20,6 +21,8 @@ class LoginIn(BaseModel):
 
 class Me(BaseModel):
     username: str
+    name: str | None = None  # 화면에 보이는 이름 (없으면 아이디)
+    role: str = "owner"
 
 
 def set_session_cookie(response: Response, user: ConsoleUser) -> None:
@@ -40,10 +43,13 @@ async def login(body: LoginIn, response: Response, session: AsyncSession = Depen
         await audit.record(session, body.username[:64] or "-", "auth.login", "console", ok=False)
         raise HTTPException(401, "아이디 또는 비밀번호가 맞지 않아요")
     throttle.reset()
+    user.last_login_at = func.now()
+    await session.commit()
+    await session.refresh(user)
     name = user.username
     set_session_cookie(response, user)
     await audit.record(session, name, "auth.login", "console")
-    return Me(username=name)
+    return Me(username=name, name=user.name, role=user.role)
 
 
 @router.post("/logout", status_code=204)
@@ -52,5 +58,6 @@ async def logout(response: Response):
 
 
 @router.get("/me", response_model=Me)
-async def me(user: str = Depends(current_actor)):
-    return Me(username=user)
+async def me(user: str = Depends(current_actor), session: AsyncSession = Depends(get_session)):
+    u = await accounts.get(session, user)
+    return Me(username=user, name=u.name if u else None, role=u.role if u else "owner")

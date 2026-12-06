@@ -44,7 +44,7 @@ async def system_info():
     s = get_settings()
     return SystemInfo(
         version=s.app_version, public_host=s.db_public_host, rustfs_console=s.rustfs_console,
-        pg_port=s.pg_port, mysql_port=s.mysql_port,
+        pg_port=s.db_public_pg_port, mysql_port=s.db_public_mysql_port,
         s3_endpoint=s.s3_public_url, s3_region=s.s3_region, app_host_pattern=s.app_host_pattern,
         session_hours=s.session_hours, cookie_secure=s.cookie_secure,
         security=await limits.measure(security.checks(), "security checks"),
@@ -61,8 +61,11 @@ async def _addresses(session: AsyncSession) -> AddressesOut:
         s3_public_endpoint=await app_settings.saved(session, app_settings.S3_PUBLIC),
         rustfs_console_url=await app_settings.saved(session, app_settings.RUSTFS_CONSOLE),
         db_host=await app_settings.saved(session, app_settings.DB_HOST),
+        db_port_postgres=await app_settings.saved(session, app_settings.DB_PORT_PG),
+        db_port_mysql=await app_settings.saved(session, app_settings.DB_PORT_MYSQL),
         default_s3_public_endpoint=(s.s3_public_endpoint or f"http://{s.public_host}:9000").rstrip("/"),
         default_rustfs_console_url=s.rustfs_console_url, default_db_host=s.public_host,
+        default_db_port_postgres=str(s.pg_port), default_db_port_mysql=str(s.mysql_port),
     )
 
 
@@ -77,7 +80,12 @@ async def save_addresses(body: Addresses, session: AsyncSession = Depends(get_se
     """S3(fs-api)·RustFS 콘솔(fs)·DB 호스트 주소. 빈 값이면 .env 기본값. 저장하면 바로 적용 (이미 만든 앱 설정은 그대로)."""
     vals = {app_settings.S3_PUBLIC: body.s3_public_endpoint.strip().rstrip("/"),
             app_settings.RUSTFS_CONSOLE: body.rustfs_console_url.strip().rstrip("/"),
-            app_settings.DB_HOST: body.db_host.strip()}
+            app_settings.DB_HOST: body.db_host.strip(),
+            app_settings.DB_PORT_PG: body.db_port_postgres.strip(),
+            app_settings.DB_PORT_MYSQL: body.db_port_mysql.strip()}
+    for key in (app_settings.DB_PORT_PG, app_settings.DB_PORT_MYSQL):
+        if vals[key] and not (vals[key].isdigit() and 1 <= int(vals[key]) <= 65535):
+            raise HTTPException(422, "포트는 1~65535 숫자예요")
     for key in (app_settings.S3_PUBLIC, app_settings.RUSTFS_CONSOLE):
         if vals[key] and not _URL.match(vals[key]):
             raise HTTPException(422, "주소는 http:// 또는 https:// 로 시작하고 경로 없이 적어 주세요 (예: https://fs-api.example.com)")

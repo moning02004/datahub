@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from ..config import get_settings
 from ..models import ConsoleUser
 
+ROLES = ("owner", "admin", "viewer")  # 최고관리자(계정·설정까지) | 중간관리자(앱·리소스) | 보기 전용
 MIN_PASSWORD = 12
 MAX_PASSWORD = 128
 USERNAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,31}$")
@@ -73,11 +74,13 @@ async def authenticate(session: AsyncSession, username: str, password: str) -> C
                       or (user is None and not await session.scalar(select(func.count()).select_from(ConsoleUser)))):
         h = await run_in_threadpool(hash_password, password)
         if user is None:
-            user = ConsoleUser(username=username, password_hash=h)
+            user = ConsoleUser(username=username, password_hash=h, role="owner")
             session.add(user)
-        elif not await run_in_threadpool(verify_password, password, user.password_hash):
-            user.password_hash = h
-            user.password_changed_at = func.now()
+        else:
+            user.role = "owner"  # 복구한 계정은 최고관리자로 (역할을 잘못 내려 잠긴 경우도 풀리게)
+            if not await run_in_threadpool(verify_password, password, user.password_hash):
+                user.password_hash = h
+                user.password_changed_at = func.now()
         await session.commit()
         await session.refresh(user)
         return user

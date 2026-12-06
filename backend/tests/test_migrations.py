@@ -19,7 +19,7 @@ def test_fresh_database_matches_models(tmp_path):
         assert {c["name"] for c in insp.get_columns(t.name)} == {c.name for c in t.columns}, t.name
     with eng.begin() as c:
         run_migrations(c)  # 두 번 실행해도 안전
-        assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "0004"
+        assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "0005"
 
 
 def test_legacy_create_all_database_is_migrated(tmp_path):

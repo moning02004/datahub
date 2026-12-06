@@ -36,7 +36,7 @@ backend/
     db.py / models.py  SQLAlchemy 2 async. App, Database, DbUser, DbGrant, Bucket, AccessKey, AuditLog
     schemas.py         API 입출력 (frontend/lib/types.ts 와 1:1)
     auth.py            로그인 세션 토큰(HMAC 서명 쿠키, 비밀번호 지문 v 포함), 로그인 실패 제한
-    deps.py            current_actor (세션 쿠키 → console_users 확인·지문 비교 → 관리자 이름, 아니면 401)
+    deps.py            current_actor (세션 쿠키 → console_users 확인·지문 비교 → 관리자 이름, 아니면 401), enforce_role (역할별 변경 제한)
     audit.py           감사 로그 기록 헬퍼
     routers/           health, auth(로그인 불필요) / overview, apps, buckets, db_users, keys, catalog, audit, restore, ops(진행 단계), settings(설정 화면: 버저닝·주소·시스템 정보), users(콘솔 계정)
     services/
@@ -54,7 +54,7 @@ backend/
       s3_admin.py      RustFS: 버킷·정책·서명 URL(boto3) + 액세스 키(관리 API /rustfs/admin/v3, httpx). 동기 → run_in_threadpool
       dump_parse.py    덤프 문장 분리 렉서 / restore.py 덤프 복원 작업
       fs.py            디스크/디렉터리 사용량
-  alembic/             콘솔 메타DB 마이그레이션 (0001 기준 스키마, 0002 다중 DB, 0003 설정, 0004 콘솔 계정). alembic.ini
+  alembic/             콘솔 메타DB 마이그레이션 (0001 기준 스키마, 0002 다중 DB, 0003 설정, 0004 콘솔 계정, 0005 계정 이름·역할·최근 로그인). alembic.ini
   tests/               pytest. 외부 서비스는 monkeypatch, 메타DB는 sqlite
 frontend/
   app/login            로그인 (7:3 분할, 상단 바 없음)
@@ -169,9 +169,12 @@ docker compose pull && docker compose up -d
 구현됨
 
 - 로그인: 7:3 분할 로그인 화면, HttpOnly 세션 쿠키(12시간), 5분에 5회 실패 시 잠금, 로그아웃. 감사 로그 `auth.login`
-- 콘솔 계정 (설정 > 계정): 추가(아이디 규칙, 비밀번호 12자+), 삭제(나·마지막 계정 제외), 내 비밀번호 바꾸기(현재 비밀번호 확인, 다른 세션 끊김·지금 세션은 새 쿠키). 감사 로그 `user.create`·`user.delete`·`user.password`.
+- 콘솔 계정 (설정 > 계정, 표: 계정·이름·최근 로그인·역할 드롭다운·⋮ 비밀번호 변경/이름 변경/삭제): 역할 owner(최고관리자: 계정·설정까지)·admin(중간관리자: 리소스)·viewer(보기 전용).
+  `main._protected = Depends(enforce_role)`: viewer 는 모든 변경 403, admin 은 /users·/settings 변경 403 (/users/me/* 는 자기 것이라 허용). 마지막 owner 는 역할 낮추기·삭제 불가. 복구(ADMIN_PASSWORD_RESET)는 owner 로 되돌린다.
+  추가(아이디 규칙, 'me' 금지, 비밀번호 12자+), 삭제(나 제외), 내 비밀번호(현재 비밀번호 확인, 다른 세션 끊김·지금 세션은 새 쿠키), 다른 계정 비밀번호 재설정(owner, 그 계정 세션 끊김). 상단 오른쪽은 이름(없으면 아이디). 감사 로그 `user.create`·`user.delete`·`user.password`·`user.role`·`user.name`.
+  화면은 역할에 따라 버튼을 숨기지 않는다(계정 카드만 예외) → viewer 가 누르면 403 안내
   첫 로그인 때 계정이 없으면 `.env` 값으로 첫 계정 생성 → 그 뒤 `ADMIN_PASSWORD` 는 안 쓰임. 잊으면 `ADMIN_PASSWORD_RESET=true` 로 배포(보안 점검이 끄라고 경고)
-- 주소 (설정 > 주소): S3 API(fs-api, `S3_PUBLIC_ENDPOINT` 대신)·RustFS 콘솔(fs, 버킷 목록에 링크)·DB 호스트(`PUBLIC_HOST` 대신). 빈 칸 = .env. 저장 즉시 새 접속 정보·서명 URL·공개 URL 에 적용, 이미 만든 앱 설정은 그대로. 감사 로그 `settings.addresses`
+- 주소 (설정 > 주소): S3 API(fs-api, `S3_PUBLIC_ENDPOINT` 대신)·RustFS 콘솔(fs, 버킷 목록에 링크)·DB 호스트(`PUBLIC_HOST` 대신)·DB 포트(Postgres·MySQL, TCP 프록시로 다른 포트를 열었을 때). 빈 칸 = .env. 저장 즉시 새 접속 정보·서명 URL·공개 URL 에 적용, 이미 만든 앱 설정은 그대로. 감사 로그 `settings.addresses`
 - 개요: DB/버킷/볼륨/백업 합계, 앱 목록, 서비스 상태, 최근 활동 (디스크 막대는 설정 화면, 개요는 80% 이상일 때 경고만)
 - 앱 등록: 이름 검증, Postgres/MySQL DB+소유자 계정, 비공개/공개 버킷, 앱 전용 액세스 키, 실패 시 롤백, 접속 정보 1회 표시. 만드는 과정은 모달(`OpSteps compact`: 큰 단계 + 진행 중…/완료/실패) → "접속 정보 보기"
 - Alembic: 기동 시 `alembic upgrade head`. 0001 은 없는 테이블만 만들어서 Alembic 도입 전 DB 도 그대로 올라간다 (실제 PG 콘솔 DB로 확인)
@@ -205,7 +208,7 @@ docker compose pull && docker compose up -d
   - PG 추가 = 한 트랜잭션, PG 교체 = 임시 DB 복원 후 이름 바꿔 끼우기. MySQL 교체 = 임시 DB 검증 후 실제 DB 비우고 재적용
   - 업로드는 `frontend/app/api/restore-upload/route.ts`가 스트리밍 전달 (rewrite 프록시는 본문을 메모리에 쌓고 10MB에서 자름)
   - 작업 상태는 api 메모리에만 (재시작 시 사라짐, 결과는 감사 로그 `db.restore`)
-- 목록 페이지: 데이터베이스(콘솔 밖 DB 포함), 버킷(콘솔 밖 버킷 포함), 액세스 키, 감사 로그(종류 필터·실패만·검색·페이지)
+- 목록 페이지: 데이터베이스·버킷(콘솔이 만든 것만, 콘솔 밖 DB·버킷은 설정 > 시스템 정보에 개수·크기·이름), 액세스 키, 감사 로그(종류 필터·실패만·검색·페이지)
 - 라이트/다크 테마(쿠키 + OS 설정)
 - 앱 삭제 (앱 상세 머리 "앱 삭제" → 확인 대화상자, `DELETE /apps/{name}`, `DeleteAppButton`): 지울 리소스와 크기를 보여 주고 "데이터·파일(이전 버전 포함)이 함께 삭제되고 복구할 수 없다" 경고 → "예, 삭제".
   순서: 키 회수(비우는 동안 앱이 못 올리게) → 버킷 비우고 삭제(`s3_admin.empty_and_delete_bucket`: 모든 버전·삭제 표시·올리다 만 업로드) → DB 삭제(`WITH (FORCE)`) → DB 계정 삭제(소유자 마지막) → 장부.
@@ -214,7 +217,7 @@ docker compose pull && docker compose up -d
 - 진행 단계 표시: 앱 등록·DB 추가·버킷 추가·계정 추가/권한 변경/비밀번호 재발급/삭제·키 발급/회수 화면에 단계별 진행·걸린 시간(3초+ 강조, 세부 단계 들여쓰기 `depth`, 화면 새로 고침 포함), 감사 로그 `detail.steps`.
   장부를 바꾸는 계정·키 작업(권한 변경·계정 삭제·키 회수 포함)도 `locks.provisioning` + `ledger.commit_verified`
 - 메타DB 연결만 `synchronous_commit=off` (`db._engine_kwargs`): 장부 COMMIT 이 fsync 를 기다리지 않음. 앱 DB 는 그대로
-- 테스트 196개 (실제 PG 통합 7개는 `TEST_PG_HOST` 있을 때만, 마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙·예약어, 등록/롤백·남은 리소스, 동시 등록, 시간 제한, SCRAM, 감사 로그 트랜잭션, 권한 최소화, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
+- 테스트 197개 (실제 PG 통합 7개는 `TEST_PG_HOST` 있을 때만, 마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙·예약어, 등록/롤백·남은 리소스, 동시 등록, 시간 제한, SCRAM, 감사 로그 트랜잭션, 권한 최소화, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
 - CTO 리뷰 2차(검증) 수정: commit 실패 시 정리 누락(N1), 재발급 후 비밀번호 소실(N2), 메타DB 시간 제한·503(N3), 버킷 측정 마감(N4), 관리자 접속 api 고정 IP(N5), MySQL 정리 시간 제한(N6), CONSOLE_DB_USER 충돌 기동 거부(N7)
 - CTO 리뷰 1차 수정 (`fix/review-round1`): 외부 서비스 멈춤 시 무기한 대기, 동시 등록 버킷 삭제, PG 로그 평문 비밀번호, 부분 생성 잔존·예약 이름, 감사 로그 실패 시 자격증명 소실·500 내부 예외 노출, 메타DB 슈퍼유저·`/srv` 전체 마운트·관리자 계정 내부망 노출
 

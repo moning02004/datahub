@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import type {
-  AppCreate, AppCreated, AppDeleted, AppSettings, SystemInfo, ConsoleUser, Addresses, AddressesOut, SettingsSaved, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
+  AppCreate, AppCreated, AppDeleted, AppSettings, SystemInfo, ConsoleUser, ConsoleRole, Addresses, AddressesOut, SettingsSaved, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
   Deleted, DbUserSecret, KeyCreate, KeyCreated, KeyItem, Me, ObjectEntry, ObjectVersion, OpProgress, Overview, PresignRequest, Presigned, RestoreJob,
   RestoreMode,
 } from "./types";
@@ -95,7 +95,10 @@ export const api = {
   users: () => req<ConsoleUser[]>("/users"),
   addresses: () => req<AddressesOut>("/settings/addresses"),
   saveAddresses: (a: Addresses) => req<AddressesOut>("/settings/addresses", { method: "PUT", body: JSON.stringify(a) }),
-  addUser: (username: string, password: string) => req<ConsoleUser>("/users", post({ username, password })),
+  addUser: (u: { username: string; name: string; password: string; role: ConsoleRole }) => req<ConsoleUser>("/users", post(u)),
+  setUserRole: (username: string, role: ConsoleRole) => req<ConsoleUser>(`/users/${enc(username)}/role`, { method: "PUT", body: JSON.stringify({ role }) }),
+  setUserName: (username: string, name: string, me = false) => req<ConsoleUser>(me ? "/users/me/name" : `/users/${enc(username)}/name`, { method: "PUT", body: JSON.stringify({ name }) }),
+  resetPassword: (username: string, next: string) => req<void>(`/users/${enc(username)}/password`, { method: "PUT", body: JSON.stringify({ new: next }) }),
   deleteUser: (username: string) => req<void>(`/users/${enc(username)}`, { method: "DELETE" }),
   changePassword: (current: string, next: string) => req<void>("/users/me/password", { method: "PUT", body: JSON.stringify({ current, new: next }) }),
   saveSettings: (bucketVersionDays: number, opId?: string) =>

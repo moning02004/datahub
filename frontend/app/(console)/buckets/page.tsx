@@ -8,7 +8,8 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "버킷 · Data Console" };
 
 export default async function BucketsPage() {
-  const [buckets, addr] = await Promise.all([api.buckets(), api.addresses().catch(() => null)]);
+  const [all, addr] = await Promise.all([api.buckets(), api.addresses().catch(() => null)]);
+  const buckets = all.filter((b) => b.app);  // 콘솔 밖 버킷은 설정 > 시스템 정보에 합계만
   const rustfsConsole = addr ? addr.rustfs_console_url || addr.default_rustfs_console_url : "";
   const total = sumOrNull(...buckets.map((b) => b.bytes));
   return (
@@ -28,7 +29,7 @@ export default async function BucketsPage() {
               <tbody>
                 {buckets.map((b) => (
                   <tr key={b.name}>
-                    <td>{b.app ? <Link href={`/apps/${b.app}?tab=buckets`} style={{ fontWeight: 600 }}>{b.app}</Link> : <span className="muted small">콘솔 밖</span>}</td>
+                    <td><Link href={`/apps/${b.app}?tab=buckets`} style={{ fontWeight: 600 }}>{b.app}</Link></td>
                     <td>{b.app ? <Link href={`/apps/${b.app}/buckets/${b.name}`} className="mono" style={{ fontWeight: 600 }}>{b.name}</Link> : <span className="mono" style={{ fontWeight: 600 }}>{b.name}</span>}</td>
                     <td>{b.access ? <span className={`badge ${b.access === "public" ? "badge-warn" : ""}`}>{b.access === "public" ? "공개 읽기" : "비공개"}</span> : <span className="muted small">알 수 없음</span>}</td>
                     <td className="t-right num">{measured(b.bytes)}</td>

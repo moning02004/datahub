@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "데이터베이스 · Data Console" };
 
 export default async function DatabasesPage() {
-  const dbs = await api.databases();
+  const dbs = (await api.databases()).filter((d) => d.app);  // 콘솔 밖 DB 는 설정 > 시스템 정보에 합계만
   const total = dbs.reduce((a, d) => a + d.bytes, 0);
   return (
     <main className="container">
@@ -24,7 +24,7 @@ export default async function DatabasesPage() {
               <tbody>
                 {dbs.map((d) => (
                   <tr key={`${d.engine}/${d.name}`}>
-                    <td>{d.app ? <Link href={`/apps/${d.app}?tab=database`} style={{ fontWeight: 600 }}>{d.app}</Link> : <span className="muted small">콘솔 밖</span>}</td>
+                    <td><Link href={`/apps/${d.app}?tab=database`} style={{ fontWeight: 600 }}>{d.app}</Link></td>
                     <td className="mono" style={{ fontWeight: 600 }}>{d.name}</td>
                     <td><span className="badge badge-tone" style={{ color: d.engine === "mysql" ? "var(--c-db)" : "var(--c-bucket)" }}>{engineLabel(d.engine)}</span></td>
                     <td className="t-right num">{bytes(d.bytes)}</td>

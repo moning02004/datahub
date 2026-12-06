@@ -67,11 +67,11 @@ def _env(engine: str, app_name: str, user: str, pw: str, dbs: list[str]) -> dict
     s, base = get_settings(), naming.db_name(app_name)
     env: dict[str, str] = {}
     if engine == "mysql":
-        env |= {"DB_HOST": s.db_public_host, "DB_PORT": str(s.mysql_port), "DB_USER": user, "DB_PASSWORD": pw}
+        env |= {"DB_HOST": s.db_public_host, "DB_PORT": str(s.db_public_mysql_port), "DB_USER": user, "DB_PASSWORD": pw}
     for i, db in enumerate(dbs):
         tag = "" if i == 0 else "_" + (db[len(base) + 1:] if db.startswith(base + "_") else db).upper()
         if engine == "postgres":
-            env[f"DATABASE_URL{tag}"] = f"postgres://{user}:{pw}@{s.db_public_host}:{s.pg_port}/{db}"
+            env[f"DATABASE_URL{tag}"] = f"postgres://{user}:{pw}@{s.db_public_host}:{s.db_public_pg_port}/{db}"
         else:
             env[f"DB_NAME{tag}"] = db
     return env

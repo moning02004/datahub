@@ -96,7 +96,8 @@ export interface RestoreJob {
   finished_at: string | null;
 }
 
-export interface Me { username: string }
+export type ConsoleRole = "owner" | "admin" | "viewer";
+export interface Me { username: string; name: string | null; role: ConsoleRole }
 
 export interface DbUserSecret { username: string; env: Record<string, string> }
 
@@ -129,12 +130,18 @@ export interface AppSettings {
   versioned_buckets: number;
 }
 /** 콘솔 로그인 계정 */
-export interface ConsoleUser { username: string; created_at: string; password_changed_at: string; me: boolean }
+export interface ConsoleUser {
+  username: string; name: string | null; role: ConsoleRole; last_login_at: string | null;
+  created_at: string; password_changed_at: string; me: boolean;
+}
 
 /** 설정 화면 시스템 정보·보안 점검 (읽기 전용, .env 값) */
 /** 설정 화면 주소 (빈 값 = .env 기본값) */
-export interface Addresses { s3_public_endpoint: string; rustfs_console_url: string; db_host: string }
-export interface AddressesOut extends Addresses { default_s3_public_endpoint: string; default_rustfs_console_url: string; default_db_host: string }
+export interface Addresses { s3_public_endpoint: string; rustfs_console_url: string; db_host: string; db_port_postgres: string; db_port_mysql: string }
+export interface AddressesOut extends Addresses {
+  default_s3_public_endpoint: string; default_rustfs_console_url: string; default_db_host: string;
+  default_db_port_postgres: string; default_db_port_mysql: string;
+}
 
 export interface SystemInfo {
   version: string;

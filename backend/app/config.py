@@ -94,6 +94,17 @@ class Settings(BaseSettings):
         return cached(DB_HOST) or self.public_host
 
     @property
+    def db_public_pg_port(self) -> int:
+        """앱에 내려주는 Postgres 포트 (TCP 프록시를 거치면 다를 수 있다): 설정 화면 값 → PG_PORT"""
+        from .services.app_settings import DB_PORT_PG, cached
+        return int(cached(DB_PORT_PG) or self.pg_port)
+
+    @property
+    def db_public_mysql_port(self) -> int:
+        from .services.app_settings import DB_PORT_MYSQL, cached
+        return int(cached(DB_PORT_MYSQL) or self.mysql_port)
+
+    @property
     def rustfs_console(self) -> str:
         """RustFS 웹 콘솔 주소 (화면에 링크). 설정 화면 값 → RUSTFS_CONSOLE_URL → 없음"""
         from .services.app_settings import RUSTFS_CONSOLE, cached
