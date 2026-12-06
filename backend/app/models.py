@@ -125,3 +125,16 @@ class Setting(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[dict] = mapped_column(JSON)  # {"v": 값}
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class ConsoleUser(Base):
+    """콘솔 로그인 계정 (관리자). 비밀번호는 scrypt 해시만 저장 (services/accounts.py).
+    첫 로그인 때 .env 의 ADMIN_USERNAME/ADMIN_PASSWORD 로 첫 계정을 만든다. 그 뒤로는 설정 화면에서 관리."""
+
+    __tablename__ = "console_users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(32), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    password_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

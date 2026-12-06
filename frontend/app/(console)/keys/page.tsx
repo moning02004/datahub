@@ -14,7 +14,7 @@ export default async function KeysPage() {
   return (
     <main className="container">
       <div className="page-header">
-        <div><h1>액세스 키</h1><p>콘솔이 발급한 모든 S3 키예요. 발급과 회수는 각 앱 화면에서 해요.</p></div>
+        <div><h1>액세스 키</h1></div>
       </div>
       <section className="card" style={{ overflow: "hidden" }}>
         <div className="card-header"><div><h2>{keys.length}개</h2></div></div>

@@ -153,7 +153,7 @@ def test_security_warnings(monkeypatch):
     monkeypatch.setattr(s, "console_database_url", "postgresql+asyncpg://admin:x@pg/console")
     monkeypatch.setattr(s, "pg_superuser", "admin")
     monkeypatch.setattr(s, "session_secret", "x" * 32)
-    monkeypatch.setattr(s, "admin_password", "p" * 12)
+    monkeypatch.setattr(s, "admin_password_reset", False)
 
     async def yes():
         return True
@@ -162,11 +162,11 @@ def test_security_warnings(monkeypatch):
     monkeypatch.setattr(main.mysql_admin, "root_from_anywhere", yes)
     w = asyncio.run(main.security_warnings())
     assert len(w) == 3 and "CONSOLE_DB_PASSWORD" in w[0]
-    # 비어 있는 SESSION_SECRET·짧은 관리자 비밀번호도 알린다 (값은 메시지에 넣지 않음)
+    # 비어 있는 SESSION_SECRET·켜 둔 비밀번호 복구도 알린다
     monkeypatch.setattr(s, "session_secret", "")
-    monkeypatch.setattr(s, "admin_password", "short-pw")
+    monkeypatch.setattr(s, "admin_password_reset", True)
     w = asyncio.run(main.security_warnings())
-    assert len(w) == 5 and "SESSION_SECRET" in w[3] and "ADMIN_PASSWORD" in w[4] and "short-pw" not in " ".join(w)
+    assert len(w) == 5 and "SESSION_SECRET" in w[3] and "ADMIN_PASSWORD_RESET" in w[4]
 
 
 def test_disk_path_uses_mounted_subdir(monkeypatch, tmp_path):

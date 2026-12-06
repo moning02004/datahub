@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { AppCreated, BucketSpec, Engine } from "@/lib/types";
+import Dialog from "./Dialog";
 import { IconBucket, IconCheck, IconDb, IconKey } from "./Icons";
+import InfoTip from "./InfoTip";
 import { OpSteps, OpStepsDetails, useOpProgress } from "./OpProgress";
 import SecretBlock from "./SecretBlock";
 
@@ -22,6 +24,9 @@ export default function NewAppForm() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AppCreated | null>(null);
+  /** 진행 모달: 만드는 동안 단계별로 보여 주고, 끝나면 "접속 정보 보기"로 결과 화면에 넘어간다 */
+  const [modal, setModal] = useState(false);
+  const [created, setCreated] = useState<AppCreated | null>(null);
   const progress = useOpProgress();
 
   const valid = NAME_RE.test(name);
@@ -43,8 +48,10 @@ export default function NewAppForm() {
     if (!valid) return;
     setBusy(true);
     setError(null);
+    setCreated(null);
+    setModal(true);
     try {
-      setResult(await progress.run((opId) => api.createApp({
+      setCreated(await progress.run((opId) => api.createApp({
         name,
         db_engine: useDb ? engine : null,
         buckets: [
@@ -88,18 +95,22 @@ export default function NewAppForm() {
         <Section title="기본 정보">
           <label className="field">
             <span>앱 이름</span>
-            <input type="text" value={name} onChange={(e) => setName(e.target.value.trim())} placeholder="ghost" autoComplete="off" autoFocus />
-            <span className="hint" style={{ color: name && !valid ? "var(--danger)" : undefined }}>소문자로 시작, 소문자·숫자·하이픈 2~32자. DB·버킷 이름에 쓰여요.</span>
+            <input type="text" value={name} onChange={(e) => setName(e.target.value.trim())} placeholder="my-app" autoComplete="off" autoFocus />
+            {name && !valid && <span className="hint" style={{ color: "var(--danger)" }}>소문자로 시작, 소문자·숫자·하이픈 2~32자</span>}
           </label>
         </Section>
 
-        <Section title="데이터베이스" toggle={{ checked: useDb, onChange: setUseDb }}>
+        <Section title="데이터베이스" toggle={{ checked: useDb, onChange: setUseDb }} info={
+          <InfoTip label="PostgreSQL 과 MySQL 의 차이">
+            <b>PostgreSQL</b> — 기능이 많고 데이터 규칙이 엄격해요. 앱이 둘 다 지원하면 이걸 고르세요.<br />
+            <b>MySQL</b> — 앱이 MySQL 만 지원할 때 써요 (WordPress 등).
+          </InfoTip>}>
           {useDb && (
             <div className="choices-2">
               <label className="choice"><input type="radio" name="engine" checked={engine === "postgres"} onChange={() => setEngine("postgres")} />
-                <div><div className="choice-title">PostgreSQL 18</div><div className="choice-desc">대부분의 앱에 추천</div></div></label>
+                <div className="choice-title">PostgreSQL 18</div></label>
               <label className="choice"><input type="radio" name="engine" checked={engine === "mysql"} onChange={() => setEngine("mysql")} />
-                <div><div className="choice-title">MySQL 8.4</div><div className="choice-desc">Ghost 등 MySQL 전용 앱</div></div></label>
+                <div className="choice-title">MySQL 8.4</div></label>
             </div>
           )}
         </Section>
@@ -107,14 +118,14 @@ export default function NewAppForm() {
         <Section title="버킷">
           <div className="stack" style={{ gap: 10 }}>
             <BucketChoice checked={privateBucket} onChange={setPrivateBucket} versioning={versioning} onVersioning={setVersioning}
-              title="비공개 버킷" name={`${n}-files`} desc="앱 내부 파일과 업로드. 밖에 보여줄 땐 임시 공개 링크를 써요." />
+              title="비공개 버킷" name={`${n}-files`} desc="앱 내부 파일·업로드" />
             <BucketChoice checked={publicBucket} onChange={setPublicBucket} versioning={publicVersioning} onVersioning={setPublicVersioning}
-              title="공개 버킷" name={`${n}-public`} desc="주소를 아는 누구나 읽기. 이미지·정적 파일·CDN 원본용."
+              title="공개 버킷" name={`${n}-public`} desc="누구나 읽기 (이미지·정적 파일)"
               versionNote="이전 버전은 공개되지 않아요" />
             {useBucket && (
               <label className="inline" style={{ gap: 10, marginTop: 4 }}><input type="checkbox" checked={issueKey} onChange={(e) => setIssueKey(e.target.checked)} /> <span className="small" style={{ fontWeight: 600 }}>앱 전용 액세스 키 발급</span> <span className="hint">이 앱 버킷만 읽고 쓸 수 있어요</span></label>
             )}
-            <span className="hint">공개 범위는 버킷을 만든 뒤에 바꿀 수 없어요. 버킷은 나중에 앱 화면에서 더 만들 수 있어요.</span>
+            <span className="hint">공개 범위는 나중에 바꿀 수 없어요.</span>
           </div>
         </Section>
 
@@ -125,7 +136,7 @@ export default function NewAppForm() {
       </form>
 
       <aside className="card" style={{ flex: "2 1 300px", minWidth: 0, position: "sticky", top: 80 }} aria-label="만들어질 것">
-        <div className="card-header" style={{ paddingBottom: 8 }}><div><h2>만들어질 것</h2><p>등록하면 아래 리소스가 생겨요.</p></div></div>
+        <div className="card-header" style={{ paddingBottom: 8 }}><div><h2>만들어질 것</h2></div></div>
         <div className="card-body stack" style={{ gap: 12 }}>
           {plan.length === 0 && <div className="small muted">선택한 리소스가 없어요.</div>}
           {plan.map((p) => (
@@ -134,25 +145,34 @@ export default function NewAppForm() {
               <div style={{ minWidth: 0 }}><div className="small" style={{ fontWeight: 600 }}>{p.title}</div><div className="xs muted mono" style={{ wordBreak: "break-all" }}>{p.detail}</div></div>
             </div>
           ))}
-          {(busy || progress.steps.length > 0) && (
-            <div className="stack" style={{ gap: 8, borderTop: "1px solid var(--line)", paddingTop: 14 }}>
-              <h3>진행 상황</h3>
-              <OpSteps steps={progress.steps} running={progress.running} elapsed={progress.elapsed} />
-            </div>
-          )}
-          {error && <div className="notice notice-danger" role="alert">{error}</div>}
         </div>
       </aside>
+
+      {modal && (
+        <Dialog open onClose={() => { if (!busy) setModal(false); }} busy={busy}
+          title={busy ? `${name} 만드는 중` : created ? `${name} 을(를) 만들었어요` : "만들지 못했어요"}
+          footer={busy ? <button type="button" className="btn btn-primary" disabled>만드는 중…</button>
+            : created ? <button type="button" className="btn btn-primary" onClick={() => { setModal(false); setResult(created); }}>접속 정보 보기</button>
+            : <button type="button" className="btn" onClick={() => setModal(false)}>닫기</button>}>
+          <OpSteps steps={progress.steps} running={progress.running} elapsed={progress.elapsed} compact />
+          {error && <div className="notice notice-danger" role="alert">{error}</div>}
+        </Dialog>
+      )}
     </div>
   );
 }
 
-function Section({ title, toggle, children }: { title: string; toggle?: { checked: boolean; onChange: (v: boolean) => void }; children: React.ReactNode }) {
+function Section({ title, toggle, info, children }: {
+  title: string; toggle?: { checked: boolean; onChange: (v: boolean) => void }; info?: React.ReactNode; children: React.ReactNode;
+}) {
   return (
     <section style={{ padding: "20px 22px", borderBottom: "1px solid var(--line)" }} className="stack">
-      {toggle ? (
-        <label className="inline" style={{ gap: 10 }}><input type="checkbox" checked={toggle.checked} onChange={(e) => toggle.onChange(e.target.checked)} /><h3>{title}</h3></label>
-      ) : <h3>{title}</h3>}
+      <div className="inline" style={{ gap: 4 }}>
+        {toggle ? (
+          <label className="inline" style={{ gap: 10 }}><input type="checkbox" checked={toggle.checked} onChange={(e) => toggle.onChange(e.target.checked)} /><h3>{title}</h3></label>
+        ) : <h3>{title}</h3>}
+        {info}
+      </div>
       {children}
     </section>
   );

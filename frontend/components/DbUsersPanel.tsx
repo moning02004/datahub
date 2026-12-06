@@ -89,7 +89,7 @@ export default function DbUsersPanel({ app, engine, db, databases, users }: {
   return (
     <section className="card" style={{ overflow: "hidden" }} aria-label="DB 계정">
       <div className="card-header">
-        <div><h2>계정</h2><p>계정마다 데이터베이스별로 권한을 줄 수 있어요.</p></div>
+        <div><h2>계정</h2></div>
         <button type="button" className="btn btn-primary btn-sm" onClick={openAdd}><IconPlus size={14} /> 계정 추가</button>
       </div>
       <div className="table-wrap">
@@ -144,7 +144,7 @@ export default function DbUsersPanel({ app, engine, db, databases, users }: {
         <label className="field">
           <span>계정 이름</span>
           <div className="prefix-input"><span>{db}_</span><input type="text" value={suffix} onChange={(e) => setSuffix(e.target.value.trim())} autoComplete="off" disabled={busy} /></div>
-          <span className="hint" style={{ color: suffix && !suffixOk ? "var(--danger)" : undefined }}>소문자로 시작, 소문자·숫자·밑줄. 전체 32자 이내</span>
+          {suffix && !suffixOk && <span className="hint" style={{ color: "var(--danger)" }}>소문자로 시작, 소문자·숫자·밑줄. 전체 32자 이내</span>}
         </label>
         {matrix}
         {!anyGrant && <div className="hint" style={{ color: "var(--danger)" }}>데이터베이스 하나 이상에 권한을 주세요.</div>}

@@ -1,7 +1,8 @@
 """관리자 로그인 세션.
 
-- 관리자 계정은 하나: 환경변수 ADMIN_USERNAME / ADMIN_PASSWORD.
-- 세션은 HttpOnly 쿠키에 담긴 서명 토큰 (base64(json{u,exp}).hmac-sha256). 서버에 세션 저장소 없음.
+- 계정은 콘솔 DB console_users (services/accounts.py). 첫 계정은 .env ADMIN_USERNAME / ADMIN_PASSWORD.
+- 세션은 HttpOnly 쿠키에 담긴 서명 토큰 (base64(json{u,v,exp}).hmac-sha256). v = 비밀번호 해시 지문 →
+  비밀번호를 바꾸거나 계정을 지우면 그 계정의 세션은 더 이상 통과하지 못한다 (deps.current_actor 가 DB 와 비교).
 - SESSION_SECRET 이 비어 있으면 프로세스마다 무작위 → api 재시작 시 다시 로그인해야 한다.
 """
 
@@ -28,13 +29,14 @@ def _sign(payload: bytes) -> str:
     return hmac.new(_secret(), payload, hashlib.sha256).hexdigest()
 
 
-def make_token(username: str, now: float | None = None) -> str:
+def make_token(username: str, version: str = "", now: float | None = None) -> str:
     exp = int((now or time.time()) + get_settings().session_hours * 3600)
-    payload = base64.urlsafe_b64encode(json.dumps({"u": username, "exp": exp}).encode()).decode().rstrip("=")
+    payload = base64.urlsafe_b64encode(json.dumps({"u": username, "v": version, "exp": exp}).encode()).decode().rstrip("=")
     return f"{payload}.{_sign(payload.encode())}"
 
 
-def verify_token(token: str | None, now: float | None = None) -> str | None:
+def verify_token(token: str | None, now: float | None = None) -> tuple[str, str] | None:
+    """서명·만료가 맞으면 (계정 이름, 비밀번호 지문). 계정이 지금도 있는지·지문이 맞는지는 deps.current_actor 가 본다."""
     if not token or token.count(".") != 1:
         return None
     payload, sig = token.split(".")
@@ -46,21 +48,12 @@ def verify_token(token: str | None, now: float | None = None) -> str | None:
         return None
     if not isinstance(data, dict) or data.get("exp", 0) < (now or time.time()):
         return None
-    u = data.get("u")
-    return u if isinstance(u, str) and u == get_settings().admin_username else None
-
-
-def check_password(username: str, password: str) -> bool:
-    s = get_settings()
-    if not s.admin_password:
-        return False
-    ok_user = hmac.compare_digest(username.encode(), s.admin_username.encode())
-    ok_pw = hmac.compare_digest(password.encode(), s.admin_password.encode())
-    return ok_user and ok_pw
+    u, v = data.get("u"), data.get("v", "")
+    return (u, v) if isinstance(u, str) and isinstance(v, str) else None
 
 
 class Throttle:
-    """로그인 실패 제한: 5분 안에 5번 틀리면 5분 잠금 (관리자 1명이라 전역으로 센다)."""
+    """로그인 실패 제한: 5분 안에 5번 틀리면 5분 잠금 (관리자 몇 명뿐이라 전역으로 센다)."""
 
     def __init__(self, limit: int = 5, window: float = 300):
         self.limit, self.window = limit, window

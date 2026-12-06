@@ -128,6 +128,9 @@ export interface AppSettings {
   bucket_version_days_env: number;
   versioned_buckets: number;
 }
+/** 콘솔 로그인 계정 */
+export interface ConsoleUser { username: string; created_at: string; password_changed_at: string; me: boolean }
+
 /** 설정 화면 시스템 정보·보안 점검 (읽기 전용, .env 값) */
 export interface SystemInfo {
   version: string;

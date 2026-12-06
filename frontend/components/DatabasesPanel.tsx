@@ -48,7 +48,7 @@ export default function DatabasesPanel({ app, engine, owner, databases, publicHo
   return (
     <section className="card" style={{ overflow: "hidden" }} aria-label="데이터베이스">
       <div className="card-header">
-        <div><h2>데이터베이스</h2><p>{engineLabel(engine)} · 소유자 계정 <span className="mono">{owner}</span> 이(가) 모든 DB를 소유해요.</p></div>
+        <div><h2>데이터베이스</h2></div>
         <button type="button" className="btn btn-primary btn-sm" onClick={openAdd}><IconPlus size={14} /> 데이터베이스 추가</button>
       </div>
       <div className="table-wrap">
@@ -96,9 +96,8 @@ export default function DatabasesPanel({ app, engine, owner, databases, publicHo
           <label className="field">
             <span>이름</span>
             <div className="prefix-input"><span>{base}_</span><input type="text" value={suffix} onChange={(e) => setSuffix(e.target.value.trim())} placeholder="analytics, jobs…" autoComplete="off" autoFocus disabled={busy} /></div>
-            <span className="hint" style={{ color: suffix && !valid ? "var(--danger)" : undefined }}>소문자로 시작, 소문자·숫자·밑줄 1~16자</span>
+            {suffix && !valid && <span className="hint" style={{ color: "var(--danger)" }}>소문자로 시작, 소문자·숫자·밑줄 1~16자</span>}
           </label>
-          <div className="hint">다른 계정이 이 DB를 쓰려면 계정 카드에서 권한을 주세요.</div>
         </>}
         <OpSteps steps={progress.steps} running={progress.running} elapsed={progress.elapsed} />
         {error && <div className="notice notice-danger" role="alert">{error}</div>}

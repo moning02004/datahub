@@ -96,8 +96,12 @@ export function OpStepsDetails({ steps, elapsed, title = "만든 과정" }: { st
   );
 }
 
-/** 진행 단계 목록. 진행 중인 단계는 돌아가는 표시, 오래 걸린 단계(3초+)는 경고색 */
-export function OpSteps({ steps, running, elapsed }: { steps: OpStep[]; running: boolean; elapsed: number }) {
+const STATUS_WORD = { running: "진행 중…", ok: "완료", failed: "실패" } as const;
+
+/** 진행 단계 목록. 진행 중인 단계는 돌아가는 표시, 오래 걸린 단계(3초+)는 경고색.
+ * compact: 큰 단계만(세부 단계 숨김) + "진행 중…/완료/실패" 글자 — 진행 모달용 */
+export function OpSteps({ steps: all, running, elapsed, compact }: { steps: OpStep[]; running: boolean; elapsed: number; compact?: boolean }) {
+  const steps = compact ? all.filter((s) => !s.depth) : all;
   if (!running && steps.length === 0) return null;
   return (
     <div className="op-steps" aria-live="polite" aria-label="진행 단계">
@@ -112,6 +116,7 @@ export function OpSteps({ steps, running, elapsed }: { steps: OpStep[]; running:
               {s.status === "running" ? <span className="op-spinner" /> : s.status === "ok" ? <IconCheck size={12} /> : <IconX size={12} />}
             </span>
             <span className="op-label">{s.label}</span>
+            {compact && <span className={`op-word op-word-${s.status}`}>{STATUS_WORD[s.status]}</span>}
             {(s.status !== "running" || s.ms > 0) && <span className="op-ms num">{fmtMs(s.ms)}</span>}
           </li>
         ))}

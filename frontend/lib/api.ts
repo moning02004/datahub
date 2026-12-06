@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import type {
-  AppCreate, AppCreated, AppDeleted, AppSettings, SystemInfo, SettingsSaved, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
+  AppCreate, AppCreated, AppDeleted, AppSettings, SystemInfo, ConsoleUser, SettingsSaved, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
   Deleted, DbUserSecret, KeyCreate, KeyCreated, KeyItem, Me, ObjectEntry, ObjectVersion, OpProgress, Overview, PresignRequest, Presigned, RestoreJob,
   RestoreMode,
 } from "./types";
@@ -92,6 +92,10 @@ export const api = {
     req<Presigned>(`/apps/${enc(app)}/buckets/${enc(bucket)}/download-url?key=${enc(key)}&inline=${inline}${versionId ? `&version_id=${enc(versionId)}` : ""}`),
   settings: () => req<AppSettings>("/settings"),
   systemInfo: () => req<SystemInfo>("/settings/system"),
+  users: () => req<ConsoleUser[]>("/users"),
+  addUser: (username: string, password: string) => req<ConsoleUser>("/users", post({ username, password })),
+  deleteUser: (username: string) => req<void>(`/users/${enc(username)}`, { method: "DELETE" }),
+  changePassword: (current: string, next: string) => req<void>("/users/me/password", { method: "PUT", body: JSON.stringify({ current, new: next }) }),
   saveSettings: (bucketVersionDays: number, opId?: string) =>
     req<SettingsSaved>("/settings", withOp({ method: "PUT", body: JSON.stringify({ bucket_version_days: bucketVersionDays }) }, opId)),
   enableVersioning: (app: string, bucket: string) => req<Bucket>(`/apps/${enc(app)}/buckets/${enc(bucket)}/versioning`, { method: "PUT" }),

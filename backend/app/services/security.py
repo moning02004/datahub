@@ -13,9 +13,6 @@ from . import mysql_admin, pg_admin
 
 log = logging.getLogger(__name__)
 
-MIN_ADMIN_PASSWORD = 12
-
-
 async def checks() -> list[str]:
     """고칠 것 목록 (없으면 빈 목록). 서비스 조회가 실패한 항목은 건너뛴다."""
     s = get_settings()
@@ -32,6 +29,6 @@ async def checks() -> list[str]:
             log.info("security check skipped (%s): %s", msg, e)
     if not s.session_secret:
         out.append("SESSION_SECRET 이 비어 있어요: api 를 다시 시작할 때마다 모두 로그아웃돼요")
-    if len(s.admin_password) < MIN_ADMIN_PASSWORD:
-        out.append(f"관리자 비밀번호(ADMIN_PASSWORD)가 {MIN_ADMIN_PASSWORD}자보다 짧아요")
+    if s.admin_password_reset:
+        out.append("ADMIN_PASSWORD_RESET=true 예요: 로그인할 때마다 관리자 비밀번호가 .env 값으로 돌아가요. 복구했으면 끄세요")
     return out

@@ -40,10 +40,7 @@ export default function SettingsForm({ initial }: { initial: AppSettings }) {
   return (
     <section className="card">
       <div className="card-header">
-        <div>
-          <h2>버킷 버저닝</h2>
-          <p>덮어쓰거나 지운 파일의 이전 버전을 며칠 동안 남길지 정해요. 지나면 RustFS 가 자동으로 지워요.</p>
-        </div>
+        <div><h2>버킷 버저닝</h2></div>
       </div>
       <div className="card-body" style={{ display: "grid", gap: 16, maxWidth: 560 }}>
         <label className="field">
@@ -54,8 +51,7 @@ export default function SettingsForm({ initial }: { initial: AppSettings }) {
             <span>일</span>
           </span>
           <span id="days-hint" className="hint" style={{ color: days && !valid ? "var(--danger)" : undefined }}>
-            0 이면 계속 보관해요 (디스크가 계속 늘어요). 최대 {MAX_DAYS.toLocaleString()}일.
-            {" "}저장한 값이 없을 때는 .env 값({settings.bucket_version_days_env}일)을 써요.
+            덮어쓰거나 지운 파일의 이전 버전을 이 기간 뒤 지워요.
           </span>
         </label>
         <div className="inline" style={{ gap: 6, flexWrap: "wrap" }}>
@@ -63,11 +59,6 @@ export default function SettingsForm({ initial }: { initial: AppSettings }) {
             <button key={p} type="button" className="btn btn-sm" aria-pressed={n === p} disabled={busy} onClick={() => pick(String(p))}>{p}일</button>
           ))}
           <button type="button" className="btn btn-sm" aria-pressed={days === "0"} disabled={busy} onClick={() => pick("0")}>계속 보관</button>
-        </div>
-        <div className="small muted">
-          {settings.versioned_buckets > 0
-            ? <>저장하면 버저닝이 켜진 버킷 {settings.versioned_buckets}개에 규칙을 바로 다시 넣어요. 같은 값으로 저장해도 다시 넣어요.</>
-            : <>버저닝이 켜진 버킷이 아직 없어요. 앞으로 켜는 버킷에 이 값이 쓰여요.</>}
         </div>
         <div className="inline" style={{ gap: 8 }}>
           <button type="button" className="btn btn-primary" disabled={!valid || busy} onClick={save}>

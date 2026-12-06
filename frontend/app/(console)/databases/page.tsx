@@ -13,7 +13,7 @@ export default async function DatabasesPage() {
   return (
     <main className="container">
       <div className="page-header">
-        <div><h1>데이터베이스</h1><p>PostgreSQL·MySQL 의 모든 데이터베이스예요. 콘솔 밖에서 만든 것도 보여요.</p></div>
+        <div><h1>데이터베이스</h1></div>
       </div>
       <section className="card" style={{ overflow: "hidden" }}>
         <div className="card-header"><div><h2>{dbs.length}개</h2><p>합계 {bytes(total)}</p></div></div>

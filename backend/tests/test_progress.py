@@ -49,6 +49,9 @@ def test_steps_are_polled_and_audited(s3):
     labels = [x["label"] for x in p["steps"]]
     assert labels[0].startswith("차례 기다리기")
     assert "버킷 blog-files 만들기" in labels and "앱 전용 액세스 키 발급" in labels
+    # 데이터베이스는 한 단계로 (세부 단계는 그 아래 depth 1) — 진행 모달은 최상위 단계만 보여 준다
+    db_step = next(x for x in p["steps"] if x["label"] == "데이터베이스 blog 만들기")
+    assert db_step["depth"] == 0
     assert labels[-1] == "장부에 저장 (commit)"
     assert all(x["status"] == "ok" and x["ms"] >= 0 for x in p["steps"])
     # 걸린 시간은 감사 로그에도 (commit 단계는 같은 트랜잭션이라 빠진다)

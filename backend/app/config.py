@@ -48,7 +48,8 @@ class Settings(BaseSettings):
 
     # 콘솔 로그인 (관리자 1명). SESSION_SECRET 이 비면 재시작마다 세션 초기화
     admin_username: str = "admin"
-    admin_password: str = ""
+    admin_password: str = ""  # 첫 계정 만들 때만 (그 뒤엔 설정 화면) — services/accounts.py
+    admin_password_reset: bool = False  # 비밀번호를 잊었을 때: true 면 ADMIN_USERNAME 계정이 .env 비밀번호로 되돌아간다
     session_secret: str = ""
     session_hours: int = 12
     cookie_secure: bool = False  # HTTPS 리버스 프록시 뒤면 true

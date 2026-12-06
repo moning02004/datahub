@@ -33,7 +33,7 @@ export default function BucketsPanel({ app, buckets }: { app: string; buckets: B
   return (
     <section className="card" style={{ overflow: "hidden" }} aria-label="버킷">
       <div className="card-header">
-        <div><h2>버킷</h2><p>버킷 이름을 누르면 파일을 보고 올릴 수 있어요.</p></div>
+        <div><h2>버킷</h2></div>
         <button type="button" className="btn btn-primary btn-sm" onClick={() => setModal({ kind: "add" })}><IconPlus size={14} /> 버킷 추가</button>
       </div>
       {buckets.length === 0 ? (
@@ -150,11 +150,11 @@ function AddBucketDialog({ app, onClose }: { app: string; onClose: () => void })
       <label className="field">
         <span>이름</span>
         <div className="prefix-input"><span>{app}-</span><input type="text" value={suffix} onChange={(e) => setSuffix(e.target.value.trim())} placeholder="media, backups…" autoComplete="off" autoFocus /></div>
-        <span className="hint" style={{ color: suffix && !valid ? "var(--danger)" : undefined }}>소문자·숫자·하이픈 1~21자, 하이픈으로 시작·끝 불가</span>
+        {suffix && !valid && <span className="hint" style={{ color: "var(--danger)" }}>소문자·숫자·하이픈 1~21자, 하이픈으로 시작·끝 불가</span>}
       </label>
       <div className="field">
         <span>공개 범위</span>
-        <span className="hint" style={{ marginTop: -2 }}>만든 뒤에는 바꿀 수 없어요. 둘 다 필요하면 버킷을 하나씩 만드세요.</span>
+        <span className="hint" style={{ marginTop: -2 }}>만든 뒤에는 바꿀 수 없어요.</span>
         <div className="choices-2">
           <label className="choice"><input type="radio" name="acc" checked={access === "private"} onChange={() => setAccess("private")} />
             <div><div className="choice-title">비공개</div><div className="choice-desc">키가 있는 앱만 접근. 필요할 때 임시 링크로 공개.</div></div></label>

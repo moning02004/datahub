@@ -32,7 +32,7 @@ export default async function AuditPage({ searchParams }: { searchParams: Promis
   return (
     <main className="container">
       <div className="page-header">
-        <div><h1>감사 로그</h1><p>콘솔에서 일어난 모든 변경과 로그인 기록이에요.</p></div>
+        <div><h1>감사 로그</h1></div>
       </div>
       <section className="card" style={{ overflow: "hidden" }}>
         <div className="card-header" style={{ alignItems: "flex-end" }}>

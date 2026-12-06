@@ -326,6 +326,23 @@ class SystemInfo(BaseModel):
     security: list[str] | None  # 보안 점검에서 고칠 것 (None = 시간 안에 점검하지 못함)
 
 
+class ConsoleUserOut(BaseModel):
+    username: str
+    created_at: datetime
+    password_changed_at: datetime
+    me: bool  # 지금 로그인한 계정
+
+
+class ConsoleUserCreate(BaseModel):
+    username: str = Field(max_length=32)
+    password: str = Field(max_length=128)
+
+
+class PasswordChange(BaseModel):
+    current: str = Field(max_length=128)
+    new: str = Field(max_length=128)
+
+
 class SettingsIn(BaseModel):
     bucket_version_days: int = Field(ge=0, le=3650)
 

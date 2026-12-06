@@ -99,7 +99,7 @@ function OverviewTab({ app, db }: { app: AppDetail; db: string }) {
       </div>
 
       <section className="card" style={{ overflow: "hidden" }} aria-label="리소스">
-        <div className="card-header"><div><h2>리소스</h2><p>이 앱에 딸린 데이터베이스와 버킷이에요.</p></div></div>
+        <div className="card-header"><div><h2>리소스</h2></div></div>
         <div className="table-wrap">
           <table>
             <thead><tr><th>종류</th><th>이름</th><th>설정</th><th className="t-right">크기</th><th /></tr></thead>

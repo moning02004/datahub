@@ -1,5 +1,4 @@
 import Link from "next/link";
-import DiskMeter from "@/components/DiskMeter";
 import { IconActivity, IconArrowRight, IconBucket, IconDb, IconKey, IconPlus } from "@/components/Icons";
 import RowMenu from "@/components/RowMenu";
 import { api } from "@/lib/server-api";
@@ -19,10 +18,7 @@ export default async function OverviewPage() {
   return (
     <main className="container">
       <div className="page-header">
-        <div>
-          <h1>개요</h1>
-          <p>데이터 디스크와 앱별 사용량을 한눈에 봐요.</p>
-        </div>
+        <div><h1>개요</h1></div>
         <Link href="/apps/new" className="btn btn-primary"><IconPlus /> 새 앱</Link>
       </div>
 
@@ -30,20 +26,11 @@ export default async function OverviewPage() {
         <div className="notice notice-danger">API에 연결할 수 없어요. api 컨테이너와 API_INTERNAL_URL 을 확인하세요.</div>
       ) : (
         <>
-          <section className="card card-pad stack" style={{ gap: 18 }} aria-label="데이터 디스크">
-            <div className="between" style={{ alignItems: "flex-end" }}>
-              <div>
-                <div className="muted small" style={{ fontWeight: 500 }}>데이터 디스크</div>
-                <div className="inline" style={{ alignItems: "baseline", gap: 10, marginTop: 4 }}>
-                  <span className="num" style={{ fontSize: 32, fontWeight: 750, letterSpacing: "-0.03em" }}>{bytes(disk?.used_bytes)}</span>
-                  <span className="muted">/ {bytes(disk?.total_bytes)}</span>
-                </div>
-              </div>
-              <span className={`badge ${usedPct >= 80 ? "badge-danger" : "badge-ok"}`}>{usedPct}% 사용 · 여유 {bytes(disk?.free_bytes)}</span>
-            </div>
-            <DiskMeter o={o} />
-          </section>
-
+          {usedPct >= 80 && (
+            <div className="notice notice-warn" role="alert"><div>
+              데이터 디스크를 {usedPct}% 쓰고 있어요 (여유 {bytes(disk?.free_bytes)}). <Link href="/settings">자세히</Link>
+            </div></div>
+          )}
           <div className="grid-4">
             <Stat color="var(--c-db)" label="데이터베이스" value={measured(sumOrNull(o.db_postgres_bytes, o.db_mysql_bytes))} sub={`PostgreSQL ${measured(o.db_postgres_bytes)} · MySQL ${measured(o.db_mysql_bytes)}`} />
             <Stat color="var(--c-bucket)" label="버킷" value={measured(o.buckets_bytes)} sub={o.bucket_count == null ? "목록 측정 불가" : `${o.bucket_count}개`} />
@@ -56,7 +43,7 @@ export default async function OverviewPage() {
       <div className="row">
         <section className="card" style={{ flex: "3 1 560px", minWidth: 0, overflow: "hidden" }} aria-label="앱">
           <div className="card-header">
-            <div><h2>앱</h2><p>{apps.length}개 등록됨</p></div>
+            <div><h2>앱 <span className="count">{apps.length}</span></h2></div>
           </div>
           {apps.length === 0 ? (
             <div className="empty"><b>등록된 앱이 없어요</b>앱을 등록하면 DB와 버킷이 함께 만들어져요.<div style={{ marginTop: 14 }}><Link href="/apps/new" className="btn btn-primary btn-sm"><IconPlus size={14} /> 새 앱</Link></div></div>

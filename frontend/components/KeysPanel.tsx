@@ -50,7 +50,7 @@ export default function KeysPanel({ app, keys, buckets }: { app: string; keys: A
   return (
     <section className="card" style={{ overflow: "hidden" }} aria-label="액세스 키">
       <div className="card-header">
-        <div><h2>액세스 키</h2><p>앱이 버킷에 접근할 때 쓰는 S3 키예요. 지정한 버킷에만 쓸 수 있어요.</p></div>
+        <div><h2>액세스 키</h2></div>
         <button type="button" className="btn btn-primary btn-sm" onClick={open} disabled={buckets.length === 0}
           title={buckets.length === 0 ? "먼저 버킷을 만드세요" : undefined}>
           <IconPlus size={14} /> 키 발급

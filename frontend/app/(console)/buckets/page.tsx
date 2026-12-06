@@ -13,7 +13,7 @@ export default async function BucketsPage() {
   return (
     <main className="container">
       <div className="page-header">
-        <div><h1>버킷</h1><p>RustFS 의 모든 버킷이에요. 공개 범위는 버킷을 만들 때 정하고 바꿀 수 없어요.</p></div>
+        <div><h1>버킷</h1></div>
       </div>
       <section className="card" style={{ overflow: "hidden" }}>
         <div className="card-header"><div><h2>{buckets.length}개</h2><p>합계 {measured(total)}</p></div></div>

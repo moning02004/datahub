@@ -174,7 +174,7 @@ async def _app_saved(name: str, s: AsyncSession) -> bool:
 async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCreate, op: progress.Op) -> AppCreated:
     s = get_settings()
     days = await app_settings.version_days(session)  # 버저닝 버킷의 이전 버전 보관 일수 (설정 화면)
-    async with op.step("장부에서 같은 이름 확인"):
+    async with op.step("같은 이름이 있는지 확인"):
         if await session.scalar(select(App).where(App.name == name)):
             raise HTTPException(409, "app already exists")
         if body.db_engine and await session.scalar(select(Database).where(Database.name == naming.db_name(name))):
@@ -190,12 +190,14 @@ async def _create_app(session: AsyncSession, actor: str, name: str, body: AppCre
         if body.db_engine:
             db, user, pw = naming.db_name(name), naming.db_name(name), naming.new_password()
             if body.db_engine == "postgres":
-                await pg_admin.create_app_db(db, user, pw)
+                async with op.step(f"데이터베이스 {db} 만들기"):
+                    await pg_admin.create_app_db(db, user, pw)
                 undo.append((f"postgres database {db} + role {user}", lambda: pg_admin.drop_app_db(db, user)))
                 env["DATABASE_URL"] = f"postgres://{user}:{pw}@{s.public_host}:{s.pg_port}/{db}"
                 owner = DbUser(username=user, host_pattern=None, role="owner")
             else:
-                await mysql_admin.create_app_db(db, user, pw, s.app_host_pattern)
+                async with op.step(f"데이터베이스 {db} 만들기"):
+                    await mysql_admin.create_app_db(db, user, pw, s.app_host_pattern)
                 undo.append((f"mysql database {db} + user {user}",
                              lambda: mysql_admin.drop_app_db(db, user, s.app_host_pattern)))
                 env |= {"DB_HOST": s.public_host, "DB_PORT": str(s.mysql_port), "DB_NAME": db,
