@@ -205,3 +205,111 @@ def test_roles(client):
     login(client)
     assert client.put("/users/lee/role", json={"role": "owner"}).json()["role"] == "owner"
     assert client.put("/users/admin/role", json={"role": "viewer"}).status_code == 200
+
+
+def test_totp_codes():
+    from app.services import totp
+    s = totp.new_secret()
+    now = 1_800_000_000
+    code = totp.code_at(s, int(now // 30))
+    step = totp.verify(s, code, now=now)
+    assert step == int(now // 30)
+    assert totp.verify(s, code, last_step=step, now=now) is None  # 같은 코드 두 번은 안 됨
+    assert totp.verify(s, totp.code_at(s, step - 1), now=now) is not None  # 시계 오차 ±30초
+    assert totp.verify(s, totp.code_at(s, step - 3), now=now) is None
+    assert totp.verify(s, "12345", now=now) is None
+    # RFC 6238 부록 B 테스트 벡터 (SHA1, 8자리 → 끝 6자리)
+    import base64
+    rfc = base64.b32encode(b"12345678901234567890").decode()
+    assert totp.code_at(rfc, 59 // 30) == "287082"
+    codes, stored = totp.new_recovery_codes()
+    rest = totp.use_recovery_code(stored, codes[0].upper())
+    assert rest and totp.recovery_left(rest) == 9
+    assert totp.use_recovery_code(rest, codes[0]) is None  # 한 번만
+    assert "<svg" in totp.qr_svg(totp.uri(s, "admin"))
+
+
+def test_two_factor_login(client):
+    from app.services import totp
+    login(client)
+    # 켜기: 비밀키(저장 안 함) → 비밀번호 + 코드 확인 → 복구 코드
+    setup = client.post("/users/me/totp/setup").json()
+    assert setup["uri"].startswith("otpauth://totp/") and "<svg" in setup["qr_svg"]
+    secret = setup["secret"]
+    now_code = lambda: totp.code_at(secret, int(time.time() // 30))  # noqa: E731
+    assert client.post("/users/me/totp", json={"secret": secret, "code": now_code(), "password": "wrong-password-1"}).status_code == 403
+    assert client.post("/users/me/totp", json={"secret": secret, "code": "000000", "password": ENV_PW}).status_code in (422,)
+    old_cookie = client.cookies.get("console_session")
+    r = client.post("/users/me/totp", json={"secret": secret, "code": now_code(), "password": ENV_PW})
+    assert r.status_code == 200, r.text
+    codes = r.json()["codes"]
+    assert len(codes) == 10
+    assert client.get("/auth/me").status_code == 200  # 지금 세션은 새 쿠키로 이어짐
+    other = TestClient(app, headers={"X-Console-Request": "1"})
+    other.cookies.set("console_session", old_cookie)
+    assert other.get("/auth/me").status_code == 401  # 켜기 전 세션은 끊김
+    me = [u for u in client.get("/users").json() if u["me"]][0]
+    assert me["totp"] is True and me["recovery_left"] == 10
+
+    # 로그인: 비밀번호만으로는 세션 없음
+    client.post("/auth/logout")
+    client.cookies.clear()
+    r = login(client).json()
+    assert r["mfa_required"] is True and r["ticket"]
+    assert client.get("/auth/me").status_code == 401
+    assert client.post("/auth/login/mfa", json={"ticket": r["ticket"], "code": "000000"}).status_code == 401
+    assert client.post("/auth/login/mfa", json={"ticket": "x.y", "code": now_code()}).status_code == 401
+    # 방금 켤 때 쓴 코드는 다시 못 쓴다 → 복구 코드로 로그인
+    ok = client.post("/auth/login/mfa", json={"ticket": r["ticket"], "code": codes[0]})
+    assert ok.status_code == 200, ok.text
+    assert client.get("/auth/me").json()["username"] == "admin"
+    assert [u for u in client.get("/users").json() if u["me"]][0]["recovery_left"] == 9
+    log = client.get("/audit").json()
+    assert log[0]["action"] == "auth.login" and log[0]["detail"]["mfa"] == "recovery"
+    assert log[1]["ok"] is False  # 틀린 코드 기록
+    # 쓴 복구 코드는 다시 못 쓴다
+    client.post("/auth/logout")
+    client.cookies.clear()
+    t = login(client).json()["ticket"]
+    assert client.post("/auth/login/mfa", json={"ticket": t, "code": codes[0]}).status_code == 401
+    assert client.post("/auth/login/mfa", json={"ticket": t, "code": codes[1]}).status_code == 200
+
+    # 복구 코드 다시 만들기 · 끄기 (현재 비밀번호 확인)
+    assert client.post("/users/me/totp/recovery-codes", json={"password": "nope-nope-nope"}).status_code == 403
+    assert len(client.post("/users/me/totp/recovery-codes", json={"password": ENV_PW}).json()["codes"]) == 10
+    assert client.post("/users/me/totp/disable", json={"password": ENV_PW}).status_code == 204
+    client.post("/auth/logout")
+    client.cookies.clear()
+    assert login(client).json()["mfa_required"] is False
+
+
+def test_two_factor_owner_reset_and_env_recovery(client, settings):
+    from app.services import totp
+    login(client)
+    client.post("/users", json={"username": "lee", "password": "lee-password-12", "role": "viewer"})
+    client.post("/auth/logout")
+    login(client, "lee", "lee-password-12")
+    # 보기 전용 계정도 내 2단계 인증은 켤 수 있다
+    secret = client.post("/users/me/totp/setup").json()["secret"]
+    code = totp.code_at(secret, int(time.time() // 30))
+    assert client.post("/users/me/totp", json={"secret": secret, "code": code, "password": "lee-password-12"}).status_code == 200
+    assert client.put("/users/me/name", json={"name": "x"}).status_code == 403  # 다른 변경은 여전히 막힘
+    lee_cookie = client.cookies.get("console_session")
+    client.post("/auth/logout")
+    login(client)
+    # 설정 > 보안 점검: 2단계 인증 없는 최고관리자
+    assert any("admin" in w and "2단계" in w for w in client.get("/settings/system").json()["security"] or [])
+    # 최고관리자가 다른 계정의 2단계 인증을 끈다 → 그 계정 세션 끊김
+    assert client.delete("/users/admin/totp").status_code == 409
+    assert client.delete("/users/lee/totp").status_code == 204
+    other = TestClient(app, headers={"X-Console-Request": "1"})
+    other.cookies.set("console_session", lee_cookie)
+    assert other.get("/auth/me").status_code == 401
+    # ADMIN_PASSWORD_RESET 복구는 2단계 인증도 끈다 (휴대폰을 잃은 최고관리자)
+    s2 = client.post("/users/me/totp/setup").json()["secret"]
+    client.post("/users/me/totp", json={"secret": s2, "code": totp.code_at(s2, int(time.time() // 30)), "password": ENV_PW})
+    client.post("/auth/logout")
+    client.cookies.clear()
+    assert login(client).json()["mfa_required"] is True
+    settings.admin_password_reset = True
+    assert login(client).json()["mfa_required"] is False

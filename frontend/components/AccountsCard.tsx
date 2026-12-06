@@ -1,12 +1,12 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import { ago } from "@/lib/format";
-import type { ConsoleRole, ConsoleUser } from "@/lib/types";
+import type { ConsoleRole, ConsoleUser, TotpSetup } from "@/lib/types";
 import Dialog from "./Dialog";
-import { IconKey, IconPlus, IconTrash, IconUser } from "./Icons";
+import { IconCheck, IconCopy, IconKey, IconPlus, IconShield, IconTrash, IconUser } from "./Icons";
 import InfoTip from "./InfoTip";
 import RowMenu from "./RowMenu";
 import Select from "./Select";
@@ -23,7 +23,9 @@ type Modal =
   | { kind: "add" }
   | { kind: "password"; user: ConsoleUser }
   | { kind: "name"; user: ConsoleUser }
-  | { kind: "delete"; user: ConsoleUser };
+  | { kind: "delete"; user: ConsoleUser }
+  | { kind: "totp-on" } | { kind: "totp-off" } | { kind: "recovery" }
+  | { kind: "totp-reset"; user: ConsoleUser };
 
 /** 설정 화면: 콘솔 로그인 계정. 역할·추가·삭제·다른 계정 비밀번호는 최고관리자만, 내 이름·비밀번호는 누구나 */
 export default function AccountsCard({ users }: { users: ConsoleUser[] }) {
@@ -58,7 +60,7 @@ export default function AccountsCard({ users }: { users: ConsoleUser[] }) {
       {error && <div style={{ padding: "0 22px 12px" }}><div className="notice notice-danger" role="alert">{error}</div></div>}
       <div className="table-wrap">
         <table>
-          <thead><tr><th>계정</th><th>이름</th><th>최근 로그인</th><th>역할</th><th className="actions"><span className="sr-only">작업</span></th></tr></thead>
+          <thead><tr><th>계정</th><th>이름</th><th>최근 로그인</th><th>역할</th><th>2단계 인증</th><th className="actions"><span className="sr-only">작업</span></th></tr></thead>
           <tbody>
             {users.map((u) => {
               // 마지막 최고관리자는 역할을 바꿀 수 없다 (서버도 막는다)
@@ -75,11 +77,21 @@ export default function AccountsCard({ users }: { users: ConsoleUser[] }) {
                         onChange={(r) => changeRole(u, r)} />
                     ) : <span className="badge">{ROLE_LABEL[u.role]}</span>}
                   </td>
+                  <td>
+                    {u.totp
+                      ? <span className="badge badge-ok"><IconShield size={12} /> 켜짐</span>
+                      : <span className="small muted">꺼짐</span>}
+                    {u.me && u.totp && u.recovery_left <= 3 && <span className="small" style={{ color: "var(--warn)", marginLeft: 8 }}>복구 코드 {u.recovery_left}개 남음</span>}
+                  </td>
                   <td className="actions">
                     {(u.me || owner) && (
                       <RowMenu label={`${u.username} 작업`} items={[
                         { label: "비밀번호 변경", icon: <IconKey size={15} />, onSelect: () => setModal({ kind: "password", user: u }) },
                         (u.me ? me?.role !== "viewer" : owner) && { label: "이름 변경", icon: <IconUser size={15} />, onSelect: () => setModal({ kind: "name", user: u }) },
+                        u.me && !u.totp && { label: "2단계 인증 켜기", icon: <IconShield size={15} />, onSelect: () => setModal({ kind: "totp-on" }) },
+                        u.me && u.totp && { label: "복구 코드 다시 만들기", icon: <IconKey size={15} />, onSelect: () => setModal({ kind: "recovery" }) },
+                        u.me && u.totp && { label: "2단계 인증 끄기", icon: <IconShield size={15} />, danger: true, onSelect: () => setModal({ kind: "totp-off" }) },
+                        owner && !u.me && u.totp && { label: "2단계 인증 초기화", icon: <IconShield size={15} />, danger: true, onSelect: () => setModal({ kind: "totp-reset", user: u }) },
                         owner && !u.me && !(u.role === "owner" && owners <= 1) &&
                           { label: "삭제", icon: <IconTrash size={15} />, danger: true, onSelect: () => setModal({ kind: "delete", user: u }) },
                       ]} />
@@ -97,6 +109,10 @@ export default function AccountsCard({ users }: { users: ConsoleUser[] }) {
         : <ResetPasswordDialog user={modal.user.username} onClose={close} />)}
       {modal?.kind === "name" && <NameDialog user={modal.user} onClose={close} onDone={done} />}
       {modal?.kind === "delete" && <DeleteUserDialog user={modal.user.username} onClose={close} onDone={done} />}
+      {modal?.kind === "totp-on" && <TotpEnableDialog onClose={done} />}
+      {modal?.kind === "totp-off" && <TotpDisableDialog onClose={close} onDone={done} />}
+      {modal?.kind === "recovery" && <RecoveryCodesDialog onClose={done} />}
+      {modal?.kind === "totp-reset" && <TotpResetDialog user={modal.user.username} onClose={close} onDone={done} />}
     </section>
   );
 }
@@ -249,6 +265,142 @@ function DeleteUserDialog({ user, onClose, onDone }: { user: string; onClose: ()
       footer={<>
         <button type="button" className="btn" onClick={onClose} disabled={busy}>아니요</button>
         <button type="button" className="btn btn-danger" onClick={remove} disabled={busy}>{busy ? "지우는 중…" : "예, 삭제"}</button>
+      </>}>
+      {error && <div className="notice notice-danger" role="alert">{error}</div>}
+    </Dialog>
+  );
+}
+
+/** 복구 코드 (한 번만 보여 준다) */
+function RecoveryCodesView({ codes }: { codes: string[] }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="stack" style={{ gap: 10 }}>
+      <div className="between">
+        <span className="label">복구 코드</span>
+        <button type="button" className="btn btn-sm" onClick={() => { navigator.clipboard.writeText(codes.join("\n")); setCopied(true); }}>
+          {copied ? <><IconCheck size={14} /> 복사됨</> : <><IconCopy size={14} /> 복사</>}
+        </button>
+      </div>
+      <pre className="code" style={{ columns: 2, columnGap: 24 }}>{codes.join("\n")}</pre>
+      <div className="notice notice-warn">휴대폰을 잃었을 때 인증 앱 코드 대신 쓰는 코드예요. 하나씩 한 번만 쓸 수 있고, 이 창을 닫으면 다시 볼 수 없어요. 안전한 곳에 보관하세요.</div>
+    </div>
+  );
+}
+
+function TotpEnableDialog({ onClose }: { onClose: () => void }) {
+  const [setup, setSetup] = useState<TotpSetup | null>(null);
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { api.totpSetup().then(setSetup, (e) => setError(errText(e))); }, []);
+  async function enable() {
+    if (!setup) return;
+    setBusy(true); setError(null);
+    try { setCodes((await api.totpEnable(setup.secret, code, password)).codes); } catch (e) { setError(errText(e)); } finally { setBusy(false); }
+  }
+  const grouped = setup?.secret.match(/.{1,4}/g)?.join(" ") ?? "";
+  return (
+    <Dialog open onClose={onClose} busy={busy} title="2단계 인증 켜기"
+      description={codes ? "2단계 인증을 켰어요. 다음 로그인부터 인증 앱 코드를 물어봐요." : "Google Authenticator, 1Password 같은 인증 앱으로 QR 코드를 찍으세요."}
+      footer={codes
+        ? <button type="button" className="btn btn-primary" onClick={onClose}>보관했어요</button>
+        : <>
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>취소</button>
+          <button type="button" className="btn btn-primary" onClick={enable} disabled={busy || !setup || !/^\d{6}$/.test(code) || !password}>
+            {busy ? "확인하는 중…" : "켜기"}
+          </button>
+        </>}>
+      {codes ? <RecoveryCodesView codes={codes} /> : (
+        <>
+          <div className="inline" style={{ gap: 18, alignItems: "flex-start" }}>
+            <div className="totp-qr" aria-label="인증 앱 등록 QR 코드" role="img"
+              dangerouslySetInnerHTML={{ __html: setup?.qr_svg ?? "" }} />
+            <div className="stack" style={{ gap: 6, minWidth: 0 }}>
+              <span className="small muted">QR 을 찍을 수 없으면 직접 입력</span>
+              <span className="mono small" style={{ wordBreak: "break-all" }}>{grouped || "…"}</span>
+            </div>
+          </div>
+          <label className="field"><span>인증 앱에 보이는 6자리 코드</span>
+            <input type="text" inputMode="numeric" value={code} autoComplete="one-time-code" className="mono"
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} style={{ letterSpacing: "0.3em" }} />
+          </label>
+          <label className="field"><span>현재 비밀번호</span>
+            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
+          </label>
+        </>
+      )}
+      {error && <div className="notice notice-danger" role="alert">{error}</div>}
+    </Dialog>
+  );
+}
+
+function TotpDisableDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function disable() {
+    setBusy(true); setError(null);
+    try { await api.totpDisable(password); onDone(); } catch (e) { setError(errText(e)); } finally { setBusy(false); }
+  }
+  return (
+    <Dialog open onClose={onClose} busy={busy} title="2단계 인증 끄기"
+      description="끄면 비밀번호만으로 로그인돼요. 다른 곳의 내 로그인은 끊겨요."
+      footer={<>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>취소</button>
+        <button type="button" className="btn btn-danger" onClick={disable} disabled={busy || !password}>{busy ? "끄는 중…" : "끄기"}</button>
+      </>}>
+      <label className="field"><span>현재 비밀번호</span>
+        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" autoFocus />
+      </label>
+      {error && <div className="notice notice-danger" role="alert">{error}</div>}
+    </Dialog>
+  );
+}
+
+function RecoveryCodesDialog({ onClose }: { onClose: () => void }) {
+  const [password, setPassword] = useState("");
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function make() {
+    setBusy(true); setError(null);
+    try { setCodes((await api.newRecoveryCodes(password)).codes); } catch (e) { setError(errText(e)); } finally { setBusy(false); }
+  }
+  return (
+    <Dialog open onClose={onClose} busy={busy} title="복구 코드 다시 만들기"
+      description={codes ? undefined : "새 코드 10개를 만들면 이전 복구 코드는 쓸 수 없어요."}
+      footer={codes
+        ? <button type="button" className="btn btn-primary" onClick={onClose}>보관했어요</button>
+        : <>
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>취소</button>
+          <button type="button" className="btn btn-primary" onClick={make} disabled={busy || !password}>{busy ? "만드는 중…" : "만들기"}</button>
+        </>}>
+      {codes ? <RecoveryCodesView codes={codes} /> : (
+        <label className="field"><span>현재 비밀번호</span>
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" autoFocus />
+        </label>
+      )}
+      {error && <div className="notice notice-danger" role="alert">{error}</div>}
+    </Dialog>
+  );
+}
+
+function TotpResetDialog({ user, onClose, onDone }: { user: string; onClose: () => void; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function reset() {
+    setBusy(true); setError(null);
+    try { await api.resetTotp(user); onDone(); } catch (e) { setError(errText(e)); } finally { setBusy(false); }
+  }
+  return (
+    <Dialog open onClose={onClose} busy={busy} title="2단계 인증 초기화"
+      description={<><span className="mono">{user}</span> 계정의 2단계 인증을 끄고 그 계정의 로그인을 끊어요. 휴대폰을 잃었을 때 쓰세요.</>}
+      footer={<>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>아니요</button>
+        <button type="button" className="btn btn-danger" onClick={reset} disabled={busy}>{busy ? "초기화하는 중…" : "예, 초기화"}</button>
       </>}>
       {error && <div className="notice notice-danger" role="alert">{error}</div>}
     </Dialog>

@@ -5,7 +5,9 @@
   그 뒤로 .env 의 ADMIN_PASSWORD 는 쓰이지 않는다 (설정 화면에서 바꾼다).
 - 비밀번호를 잊었을 때: .env 에 ADMIN_PASSWORD_RESET=true 를 넣고 다시 배포 → ADMIN_USERNAME 계정이
   .env 비밀번호로 로그인되며 그 비밀번호로 바뀐다 (계정이 지워졌으면 다시 만든다). 복구한 뒤 끈다.
-- 세션 토큰에는 비밀번호 해시의 지문(v)을 넣는다 → 비밀번호를 바꾸거나 계정을 지우면 그 계정의 다른 세션은 끊긴다.
+- 세션 토큰에는 비밀번호 해시·2단계 인증 비밀키의 지문(v)을 넣는다 → 비밀번호를 바꾸거나 2단계 인증을 켜고 끄거나
+  계정을 지우면 그 계정의 다른 세션은 끊긴다.
+- ADMIN_PASSWORD_RESET 복구는 그 계정의 2단계 인증도 끈다 (휴대폰을 잃은 마지막 최고관리자가 들어올 수 있게).
 """
 
 import base64
@@ -48,8 +50,13 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 def fingerprint(stored: str) -> str:
-    """세션 토큰에 넣는 비밀번호 지문 (해시가 바뀌면 달라진다)."""
+    """세션 토큰에 넣는 지문 (값이 바뀌면 달라진다)."""
     return hashlib.sha256(stored.encode()).hexdigest()[:16]
+
+
+def session_version(user: ConsoleUser) -> str:
+    """세션 토큰의 v: 비밀번호 해시 + 2단계 인증 비밀키 → 둘 중 하나가 바뀌면 이전 세션은 끊긴다."""
+    return fingerprint(user.password_hash + "|" + (user.totp_secret or ""))
 
 
 def password_problem(password: str) -> str | None:
@@ -78,6 +85,7 @@ async def authenticate(session: AsyncSession, username: str, password: str) -> C
             session.add(user)
         else:
             user.role = "owner"  # 복구한 계정은 최고관리자로 (역할을 잘못 내려 잠긴 경우도 풀리게)
+            user.totp_secret = user.totp_last_step = user.recovery_codes = None  # 2단계 인증도 끈다 (휴대폰 분실)
             if not await run_in_threadpool(verify_password, password, user.password_hash):
                 user.password_hash = h
                 user.password_changed_at = func.now()

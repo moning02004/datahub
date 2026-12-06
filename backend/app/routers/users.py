@@ -14,16 +14,21 @@ from .. import audit
 from ..db import get_session
 from ..deps import current_actor
 from ..models import ConsoleUser
-from ..schemas import ConsoleUserCreate, ConsoleUserOut, NameChange, PasswordChange, PasswordReset, RoleChange
-from ..services import accounts
+from ..schemas import (
+    ConsoleUserCreate, ConsoleUserOut, NameChange, PasswordChange, PasswordConfirm, PasswordReset, RecoveryCodes,
+    RoleChange, TotpEnable, TotpSetup,
+)
+from ..services import accounts, totp
 from .auth import set_session_cookie
 
 router = APIRouter(prefix="/users", tags=["users"])
 
 
 def _out(u: ConsoleUser, me: str) -> ConsoleUserOut:
+    mine = u.username == me
     return ConsoleUserOut(username=u.username, name=u.name, role=u.role, last_login_at=u.last_login_at,
-                          created_at=u.created_at, password_changed_at=u.password_changed_at, me=u.username == me)
+                          created_at=u.created_at, password_changed_at=u.password_changed_at, me=mine,
+                          totp=bool(u.totp_secret), recovery_left=totp.recovery_left(u.recovery_codes) if mine else 0)
 
 
 async def _owners(session: AsyncSession) -> int:
@@ -94,6 +99,77 @@ async def change_password(body: PasswordChange, response: Response,
     await session.commit()
     await session.refresh(u)
     set_session_cookie(response, u)
+
+
+async def _confirm_password(session: AsyncSession, actor: str, password: str, action: str) -> ConsoleUser:
+    """내 계정 보안 변경 전 현재 비밀번호 확인 (세션만 훔친 사람이 2단계 인증을 바꾸지 못하게)"""
+    u = await accounts.get(session, actor)
+    if not u or not await run_in_threadpool(accounts.verify_password, password, u.password_hash):
+        await audit.record(session, actor, action, actor, ok=False, error="현재 비밀번호 틀림")
+        raise HTTPException(403, "현재 비밀번호가 맞지 않아요")
+    return u
+
+
+@router.post("/me/totp/setup", response_model=TotpSetup)
+async def totp_setup(actor: str = Depends(current_actor)):
+    """켜기 1단계: 새 비밀키와 QR. 아직 저장하지 않는다 (코드를 확인한 뒤 /me/totp 에서 저장)."""
+    secret = totp.new_secret()
+    uri = totp.uri(secret, actor)
+    return TotpSetup(secret=secret, uri=uri, qr_svg=totp.qr_svg(uri))
+
+
+@router.post("/me/totp", response_model=RecoveryCodes)
+async def totp_enable(body: TotpEnable, response: Response,
+                      session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)):
+    """켜기 2단계: 현재 비밀번호 + 인증 앱 코드 확인 → 저장, 복구 코드는 한 번만. 다른 세션은 끊기고 지금 세션은 새 쿠키."""
+    u = await _confirm_password(session, actor, body.password, "user.totp")
+    if u.totp_secret:
+        raise HTTPException(409, "이미 2단계 인증이 켜져 있어요")
+    step = totp.verify(body.secret, body.code)
+    if step is None:
+        raise HTTPException(422, "코드가 맞지 않아요. 인증 앱의 지금 코드를 넣으세요 (휴대폰 시계도 확인)")
+    codes, hashes = totp.new_recovery_codes()
+    u.totp_secret, u.totp_last_step, u.recovery_codes = body.secret, step, hashes
+    audit.add(session, actor, "user.totp", actor, enabled=True)
+    await session.commit()
+    await session.refresh(u)
+    set_session_cookie(response, u)
+    return RecoveryCodes(codes=codes)
+
+
+@router.post("/me/totp/disable", status_code=204)
+async def totp_disable(body: PasswordConfirm, response: Response,
+                       session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)):
+    u = await _confirm_password(session, actor, body.password, "user.totp")
+    u.totp_secret = u.totp_last_step = u.recovery_codes = None
+    audit.add(session, actor, "user.totp", actor, enabled=False)
+    await session.commit()
+    await session.refresh(u)
+    set_session_cookie(response, u)
+
+
+@router.post("/me/totp/recovery-codes", response_model=RecoveryCodes)
+async def totp_new_recovery(body: PasswordConfirm, session: AsyncSession = Depends(get_session),
+                            actor: str = Depends(current_actor)):
+    """복구 코드 다시 만들기 (이전 코드는 못 쓰게 된다)"""
+    u = await _confirm_password(session, actor, body.password, "user.recovery_codes")
+    if not u.totp_secret:
+        raise HTTPException(409, "2단계 인증이 꺼져 있어요")
+    codes, u.recovery_codes = totp.new_recovery_codes()
+    audit.add(session, actor, "user.recovery_codes", actor)
+    await session.commit()
+    return RecoveryCodes(codes=codes)
+
+
+@router.delete("/{username}/totp", status_code=204)
+async def totp_reset(username: str, session: AsyncSession = Depends(get_session), actor: str = Depends(current_actor)):
+    """다른 계정의 2단계 인증 끄기 (최고관리자, 휴대폰 분실 등). 그 계정의 로그인은 끊긴다. 내 것은 /me/totp/disable."""
+    if username == actor:
+        raise HTTPException(409, "내 2단계 인증은 현재 비밀번호를 확인하고 꺼요")
+    u = await _target(session, username)
+    u.totp_secret = u.totp_last_step = u.recovery_codes = None
+    audit.add(session, actor, "user.totp", username, enabled=False, reset=True)
+    await session.commit()
 
 
 @router.put("/me/name", response_model=ConsoleUserOut)

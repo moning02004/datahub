@@ -9,3 +9,4 @@ boto3>=1.35
 httpx>=0.28        # RustFS 관리 API 호출
 psycopg[binary]>=3.2
 alembic>=1.14       # 콘솔 메타DB 마이그레이션
+segno>=1.6          # 2단계 인증 QR 코드 (순수 파이썬)

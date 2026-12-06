@@ -338,6 +338,8 @@ class ConsoleUserOut(BaseModel):
     created_at: datetime
     password_changed_at: datetime
     me: bool  # 지금 로그인한 계정
+    totp: bool = False  # 2단계 인증 켜짐
+    recovery_left: int = 0  # 남은 복구 코드 (내 계정만)
 
 
 class ConsoleUserCreate(BaseModel):
@@ -362,6 +364,28 @@ class PasswordReset(BaseModel):
 class PasswordChange(BaseModel):
     current: str = Field(max_length=128)
     new: str = Field(max_length=128)
+
+
+class TotpSetup(BaseModel):
+    """2단계 인증 켜기 1단계: 인증 앱에 등록할 비밀키 (아직 저장 안 함)"""
+    secret: str
+    uri: str
+    qr_svg: str
+
+
+class TotpEnable(BaseModel):
+    secret: str = Field(min_length=16, max_length=64, pattern=r"^[A-Z2-7]+$")
+    code: str = Field(max_length=16)
+    password: str = Field(max_length=128)
+
+
+class PasswordConfirm(BaseModel):
+    password: str = Field(max_length=128)
+
+
+class RecoveryCodes(BaseModel):
+    """한 번만 보여 준다 (해시만 저장)"""
+    codes: list[str]
 
 
 class Addresses(BaseModel):

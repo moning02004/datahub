@@ -44,7 +44,8 @@ backend/
       limits.py        외부 호출 시간 제한 (bounded/measure → 실패는 None "측정 불가")
       locks.py         프로비저닝 직렬화 (asyncio.Lock + pg_advisory_xact_lock)
       errors.py        ResourceExists (서버에 이미 있음 → 409)
-      accounts.py      콘솔 계정: scrypt 해시, 첫 계정(.env)·ADMIN_PASSWORD_RESET 복구, 세션 지문
+      accounts.py      콘솔 계정: scrypt 해시, 첫 계정(.env)·ADMIN_PASSWORD_RESET 복구(2단계 인증도 끔), 세션 지문(session_version = 비밀번호 해시 + TOTP 비밀키)
+      totp.py          2단계 인증: TOTP(RFC 6238, ±30초, 쓴 칸 재사용 금지) · 복구 코드(sha256, 한 번만) · QR(segno SVG)
       app_settings.py  화면에서 바꾸는 설정(settings 테이블). 주소는 메모리 캐시(get_session 이 30초마다 갱신) → config 의 s3_public_url·db_public_host·rustfs_console
       security.py      보안 점검 (기동 로그 + 설정 화면)
       progress.py      생성 작업 진행 단계 (X-Console-Op 헤더 → GET /ops/<id> 폴링, 감사 로그 detail.steps)
@@ -54,7 +55,7 @@ backend/
       s3_admin.py      RustFS: 버킷·정책·서명 URL(boto3) + 액세스 키(관리 API /rustfs/admin/v3, httpx). 동기 → run_in_threadpool
       dump_parse.py    덤프 문장 분리 렉서 / restore.py 덤프 복원 작업
       fs.py            디스크/디렉터리 사용량
-  alembic/             콘솔 메타DB 마이그레이션 (0001 기준 스키마, 0002 다중 DB, 0003 설정, 0004 콘솔 계정, 0005 계정 이름·역할·최근 로그인). alembic.ini
+  alembic/             콘솔 메타DB 마이그레이션 (0001 기준 스키마, 0002 다중 DB, 0003 설정, 0004 콘솔 계정, 0005 계정 이름·역할·최근 로그인, 0006 2단계 인증). alembic.ini
   tests/               pytest. 외부 서비스는 monkeypatch, 메타DB는 sqlite
 frontend/
   app/login            로그인 (7:3 분할, 상단 바 없음)
@@ -174,6 +175,9 @@ docker compose pull && docker compose up -d
   `main._protected = Depends(enforce_role)`: viewer 는 모든 변경 403, admin 은 /users·/settings 변경과 `POST /apps/{name}/credentials` 403 (/users/me/* 는 자기 것이라 허용). 마지막 owner 는 역할 낮추기·삭제 불가. 복구(ADMIN_PASSWORD_RESET)는 owner 로 되돌린다.
   추가(아이디 규칙, 'me' 금지, 비밀번호 12자+), 삭제(나 제외), 내 비밀번호(현재 비밀번호 확인, 다른 세션 끊김·지금 세션은 새 쿠키), 다른 계정 비밀번호 재설정(owner, 그 계정 세션 끊김). 상단 오른쪽은 이름(없으면 아이디). 감사 로그 `user.create`·`user.delete`·`user.password`·`user.role`·`user.name`.
   화면은 역할에 따라 버튼을 숨기지 않는다(계정 카드만 예외) → viewer 가 누르면 403 안내
+- 2단계 인증 (TOTP, 계정마다 선택): 설정 > 계정 ⋮ "2단계 인증 켜기"(QR·비밀키 → 인증 앱 코드 + 현재 비밀번호 → 복구 코드 10개 한 번만), 끄기·복구 코드 다시 만들기(현재 비밀번호), 최고관리자는 다른 계정 "2단계 인증 초기화". 보기 전용도 내 비밀번호·2단계 인증은 바꿀 수 있다(`deps._SELF_SECURITY`).
+  로그인: 비밀번호가 맞고 2단계가 켜져 있으면 세션 대신 `ticket`(5분, 서명에 "mfa:" 구분) → `POST /auth/login/mfa`(인증 앱 코드 또는 복구 코드, 실패는 로그인 실패 제한에 같이 셈). 켜고 끄면 그 계정의 다른 세션은 끊김.
+  비밀키는 콘솔 DB 에 저장(코드 검증에 원문 필요). 보안 점검이 2단계 인증 없는 최고관리자를 알린다. 감사 로그 `user.totp`·`user.recovery_codes`·`auth.login`(detail.mfa)
   첫 로그인 때 계정이 없으면 `.env` 값으로 첫 계정 생성 → 그 뒤 `ADMIN_PASSWORD` 는 안 쓰임. 잊으면 `ADMIN_PASSWORD_RESET=true` 로 배포(보안 점검이 끄라고 경고)
 - 주소 (설정 > 주소): S3 API(fs-api, `S3_PUBLIC_ENDPOINT` 대신)·RustFS 콘솔(fs, 버킷 목록에 링크)·DB 호스트(`PUBLIC_HOST` 대신)·DB 포트(Postgres·MySQL, TCP 프록시로 다른 포트를 열었을 때). 빈 칸 = .env. 저장 즉시 새 접속 정보·서명 URL·공개 URL 에 적용, 이미 만든 앱 설정은 그대로. 감사 로그 `settings.addresses`
 - 개요: DB/버킷/볼륨/백업 합계, 앱 목록, 서비스 상태, 최근 활동 (디스크 막대는 설정 화면, 개요는 80% 이상일 때 경고만)
@@ -221,7 +225,7 @@ docker compose pull && docker compose up -d
 - 진행 단계 표시: 앱 등록·DB 추가·버킷 추가·계정 추가/권한 변경/비밀번호 재발급/삭제·키 발급/회수 화면에 단계별 진행·걸린 시간(3초+ 강조, 세부 단계 들여쓰기 `depth`, 화면 새로 고침 포함), 감사 로그 `detail.steps`.
   장부를 바꾸는 계정·키 작업(권한 변경·계정 삭제·키 회수 포함)도 `locks.provisioning` + `ledger.commit_verified`
 - 메타DB 연결만 `synchronous_commit=off` (`db._engine_kwargs`): 장부 COMMIT 이 fsync 를 기다리지 않음. 앱 DB 는 그대로
-- 테스트 199개 (실제 PG 통합 7개는 `TEST_PG_HOST` 있을 때만, 마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙·예약어, 등록/롤백·남은 리소스, 동시 등록, 시간 제한, SCRAM, 감사 로그 트랜잭션, 권한 최소화, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
+- 테스트 202개 (실제 PG 통합 7개는 `TEST_PG_HOST` 있을 때만, 마이그레이션·다중 DB·보안 우회 사례 포함): 이름 규칙·예약어, 등록/롤백·남은 리소스, 동시 등록, 시간 제한, SCRAM, 감사 로그 트랜잭션, 권한 최소화, 덤프 파서·복원, 버킷, 로그인, DB 계정, 액세스 키·정책 범위
 - CTO 리뷰 2차(검증) 수정: commit 실패 시 정리 누락(N1), 재발급 후 비밀번호 소실(N2), 메타DB 시간 제한·503(N3), 버킷 측정 마감(N4), 관리자 접속 api 고정 IP(N5), MySQL 정리 시간 제한(N6), CONSOLE_DB_USER 충돌 기동 거부(N7)
 - CTO 리뷰 1차 수정 (`fix/review-round1`): 외부 서비스 멈춤 시 무기한 대기, 동시 등록 버킷 삭제, PG 로그 평문 비밀번호, 부분 생성 잔존·예약 이름, 감사 로그 실패 시 자격증명 소실·500 내부 예외 노출, 메타DB 슈퍼유저·`/srv` 전체 마운트·관리자 계정 내부망 노출
 
@@ -233,7 +237,7 @@ docker compose pull && docker compose up -d
 
 1. ~~RustFS 액세스 키~~ · ~~DB 계정 관리~~ · ~~나머지 페이지~~ · ~~로그인~~ — 구현됨.
 2. ~~Alembic 도입~~ · ~~앱당 DB 여러 개 + 계정별 DB 권한~~ — 구현됨. 남은 것: DB 삭제(앱 삭제·백업과 함께).
-3. **인증 보강** — ~~계정·비밀번호 해시~~(구현됨, scrypt). 필요하면 SSO(OIDC)·2단계 인증. 로그인 실패 제한을 IP별로 (web 이 `X-Forwarded-For` 전달 + 신뢰 프록시 설정) — 지금은 전역이라 누구나 관리자를 5분 잠글 수 있다. 세션 강제 만료(서버 쪽 세션 버전).
+3. **인증 보강** — ~~계정·비밀번호 해시~~(구현됨, scrypt) · ~~2단계 인증(TOTP)~~(구현됨). 필요하면 SSO(OIDC)·패스키, 모든 계정 2단계 인증 필수 설정. 로그인 실패 제한을 IP별로 (web 이 `X-Forwarded-For` 전달 + 신뢰 프록시 설정) — 지금은 전역이라 누구나 관리자를 5분 잠글 수 있다. 세션 강제 만료(서버 쪽 세션 버전).
 3-1. **전송 구간 암호화** — 앱 VM ↔ Postgres(`ssl=on` + pg_hba `hostssl`), MySQL(`require_secure_transport=ON`), RustFS(TLS 리버스 프록시 또는 RustFS TLS — 미확인) 후 `S3_PUBLIC_ENDPOINT`를 https 로. 서명 URL 은 그 자체가 비밀이라 http 로 오가면 노출된다.
 3-2. **저장 데이터 암호화** — data VM 의 `/srv` 디스크를 LUKS 로 (Postgres 커뮤니티판은 TDE 없음). 백업(7번)은 age 등으로 암호화해 다른 호스트에도 보관. RustFS SSE/KMS 는 미확인.
 4. **액세스 키 범위 표시** — 지금은 발급 당시 버킷 목록을 콘솔 DB에 저장하지 않는다 (RustFS `info-service-account`의 정책으로 조회 가능). 키 목록에 버킷 범위 표시.

@@ -16,7 +16,7 @@ from .. import audit
 from ..config import get_settings
 from ..db import get_session
 from ..deps import current_actor
-from ..models import Bucket
+from ..models import Bucket, ConsoleUser
 import re
 
 from ..schemas import Addresses, AddressesOut, SettingsIn, SettingsOut, SettingsSaved, SystemInfo
@@ -39,15 +39,21 @@ async def get_settings_view(session: AsyncSession = Depends(get_session)):
 
 
 @router.get("/system", response_model=SystemInfo)
-async def system_info():
+async def system_info(session: AsyncSession = Depends(get_session)):
     """시스템 정보와 보안 점검 (읽기 전용). 서비스가 멈춰도 화면이 같이 멈추지 않게 점검은 시간 제한 안에서."""
     s = get_settings()
+    found = await limits.measure(security.checks(), "security checks")
+    if found is not None:
+        no_mfa = list(await session.scalars(select(ConsoleUser.username).where(
+            ConsoleUser.role == "owner", ConsoleUser.totp_secret.is_(None)).order_by(ConsoleUser.id)))
+        if no_mfa:
+            found.append(f"2단계 인증을 켜지 않은 최고관리자: {', '.join(no_mfa)} (설정 > 계정 ⋮ 메뉴에서 켜세요)")
     return SystemInfo(
         version=s.app_version, public_host=s.db_public_host, rustfs_console=s.rustfs_console,
         pg_port=s.db_public_pg_port, mysql_port=s.db_public_mysql_port,
         s3_endpoint=s.s3_public_url, s3_region=s.s3_region, app_host_pattern=s.app_host_pattern,
         session_hours=s.session_hours, cookie_secure=s.cookie_secure,
-        security=await limits.measure(security.checks(), "security checks"),
+        security=found,
     )
 
 

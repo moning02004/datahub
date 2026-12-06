@@ -52,6 +52,32 @@ def verify_token(token: str | None, now: float | None = None) -> tuple[str, str]
     return (u, v) if isinstance(u, str) and isinstance(v, str) else None
 
 
+MFA_TICKET_SECONDS = 300
+
+
+def make_mfa_ticket(username: str, version: str, now: float | None = None) -> str:
+    """비밀번호는 맞았고 2단계 코드를 기다리는 로그인 (5분). 세션 토큰과 섞이지 않게 서명에 "mfa:" 를 붙인다."""
+    exp = int((now or time.time()) + MFA_TICKET_SECONDS)
+    payload = base64.urlsafe_b64encode(json.dumps({"u": username, "v": version, "exp": exp}).encode()).decode().rstrip("=")
+    return f"{payload}.{_sign(b'mfa:' + payload.encode())}"
+
+
+def verify_mfa_ticket(ticket: str | None, now: float | None = None) -> tuple[str, str] | None:
+    if not ticket or ticket.count(".") != 1:
+        return None
+    payload, sig = ticket.split(".")
+    if not hmac.compare_digest(sig, _sign(b"mfa:" + payload.encode())):
+        return None
+    try:
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("exp", 0) < (now or time.time()):
+        return None
+    u, v = data.get("u"), data.get("v", "")
+    return (u, v) if isinstance(u, str) and isinstance(v, str) else None
+
+
 class Throttle:
     """로그인 실패 제한: 5분 안에 5번 틀리면 5분 잠금 (관리자 몇 명뿐이라 전역으로 센다)."""
 

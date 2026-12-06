@@ -100,6 +100,10 @@ export interface RestoreJob {
 
 export type ConsoleRole = "owner" | "admin" | "viewer";
 export interface Me { username: string; name: string | null; role: ConsoleRole }
+/** 로그인 결과: mfa_required 면 세션 없음 → ticket + 인증 앱 코드로 2단계 */
+export interface LoginResult extends Me { mfa_required: boolean; ticket: string | null }
+/** 2단계 인증 켜기 1단계 (아직 저장 안 됨) */
+export interface TotpSetup { secret: string; uri: string; qr_svg: string }
 
 export interface DbUserSecret { username: string; env: Record<string, string> }
 
@@ -135,6 +139,7 @@ export interface AppSettings {
 export interface ConsoleUser {
   username: string; name: string | null; role: ConsoleRole; last_login_at: string | null;
   created_at: string; password_changed_at: string; me: boolean;
+  totp: boolean; recovery_left: number;
 }
 
 /** 설정 화면 시스템 정보·보안 점검 (읽기 전용, .env 값) */

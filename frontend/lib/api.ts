@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import type {
   AppCreate, AppCreated, Credentials, AppDeleted, AppSettings, SystemInfo, ConsoleUser, ConsoleRole, Addresses, AddressesOut, SettingsSaved, AppDatabase, AppDetail, AppOut, AuditEntry, GrantIn, Browse, Bucket, BucketListItem, BucketSpec, DatabaseItem,
-  Deleted, DbUserSecret, KeyCreate, KeyCreated, KeyItem, Me, ObjectEntry, ObjectVersion, OpProgress, Overview, PresignRequest, Presigned, RestoreJob,
+  Deleted, DbUserSecret, KeyCreate, KeyCreated, KeyItem, LoginResult, Me, ObjectEntry, ObjectVersion, OpProgress, Overview, PresignRequest, Presigned, RestoreJob, TotpSetup,
   RestoreMode,
 } from "./types";
 
@@ -44,7 +44,8 @@ const post = (body?: unknown): RequestInit => ({ method: "POST", body: body === 
 const withOp = (init: RequestInit, opId?: string): RequestInit => (opId ? { ...init, headers: { "x-console-op": opId } } : init);
 
 export const api = {
-  login: (username: string, password: string) => req<Me>("/auth/login", { ...post({ username, password }), noRedirect: true }),
+  login: (username: string, password: string) => req<LoginResult>("/auth/login", { ...post({ username, password }), noRedirect: true }),
+  loginMfa: (ticket: string, code: string) => req<LoginResult>("/auth/login/mfa", { ...post({ ticket, code }), noRedirect: true }),
   logout: () => req<void>("/auth/logout", post()),
   me: () => req<Me>("/auth/me"),
   /** 로그인 화면용: 로그인 안 했으면 null (리다이렉트하지 않음) */
@@ -101,6 +102,11 @@ export const api = {
   setUserName: (username: string, name: string, me = false) => req<ConsoleUser>(me ? "/users/me/name" : `/users/${enc(username)}/name`, { method: "PUT", body: JSON.stringify({ name }) }),
   resetPassword: (username: string, next: string) => req<void>(`/users/${enc(username)}/password`, { method: "PUT", body: JSON.stringify({ new: next }) }),
   deleteUser: (username: string) => req<void>(`/users/${enc(username)}`, { method: "DELETE" }),
+  totpSetup: () => req<TotpSetup>("/users/me/totp/setup", post()),
+  totpEnable: (secret: string, code: string, password: string) => req<{ codes: string[] }>("/users/me/totp", post({ secret, code, password })),
+  totpDisable: (password: string) => req<void>("/users/me/totp/disable", post({ password })),
+  newRecoveryCodes: (password: string) => req<{ codes: string[] }>("/users/me/totp/recovery-codes", post({ password })),
+  resetTotp: (username: string) => req<void>(`/users/${enc(username)}/totp`, { method: "DELETE" }),
   changePassword: (current: string, next: string) => req<void>("/users/me/password", { method: "PUT", body: JSON.stringify({ current, new: next }) }),
   saveSettings: (bucketVersionDays: number, opId?: string) =>
     req<SettingsSaved>("/settings", withOp({ method: "PUT", body: JSON.stringify({ bucket_version_days: bucketVersionDays }) }, opId)),
